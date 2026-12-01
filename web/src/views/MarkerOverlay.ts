@@ -1,6 +1,7 @@
 import { addMarker, deleteMarker, listMarkers, updateMarker } from '../api-client'
 import { icon } from '../icons'
 import type { Marker, MarkerKind, MarkerPosition } from '../types'
+import { errorMessage } from '../util'
 
 /** Which kind of marker a click on the sheet places — `null` means no tool is active and clicks seek/select as usual. */
 export type MarkerTool = MarkerKind
@@ -100,7 +101,7 @@ export class MarkerOverlay {
       if (generation !== this.loadGeneration) return
       this.markers = markers
     } catch (e) {
-      this.onErrorCallback?.(`Failed to load markers: ${describeError(e)}`)
+      this.onErrorCallback?.(`Failed to load markers: ${errorMessage(e)}`)
     }
     this.refresh()
   }
@@ -343,7 +344,7 @@ export class MarkerOverlay {
       if (fileHash !== this.fileHash) return
       this.markers = markers
     } catch (e) {
-      this.onErrorCallback?.(`Failed to save marker: ${describeError(e)}`)
+      this.onErrorCallback?.(`Failed to save marker: ${errorMessage(e)}`)
     }
     this.refresh()
   }
@@ -362,8 +363,4 @@ function stageFraction(stage: HTMLElement, clientX: number, clientY: number): { 
   const x = rect.width > 0 ? (clientX - rect.left) / rect.width : 0
   const y = rect.height > 0 ? (clientY - rect.top) / rect.height : 0
   return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) }
-}
-
-function describeError(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
 }

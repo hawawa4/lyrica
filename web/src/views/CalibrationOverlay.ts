@@ -9,7 +9,7 @@ const CLICK_SLOP_PX = 4
  * calibration points instead of webmscore measure elements — the user's own
  * framing is that calibration points are "converting PDF to .mscz, but only
  * the measure-boundary part," so looping works the same way: drag-select a
- * range, press L).
+ * range and it loops).
  */
 export interface PointRange {
   startIndex: number
@@ -18,8 +18,8 @@ export interface PointRange {
 
 /**
  * PDF mode: measures are positioned entirely by the CV
- * barline-detection assist (`addPointsFromBarlines`/
- * `addPointsFromBarlinesAcrossPages`) — there is no manual click-to-place/
+ * barline-detection assist (`addPointsFromBarlinesAcrossPages`) or
+ * Audiveris (`addPointsFromMeasureBoxes`) — there is no manual click-to-place/
  * click-to-remove UI (an earlier version had one, gated behind a
  * "Marking mode" toggle; removed once the CV detector proved reliable
  * enough that hand-placing/correcting individual measures stopped being
@@ -29,7 +29,7 @@ export interface PointRange {
  *
  * The page's only remaining interaction is drag-select a rectangle to
  * select a *range* of existing measures (like `SelectionOverlay`'s
- * drag-to-select-measures for `.mscz`) for `main.ts`'s L-to-loop, plus
+ * drag-to-select-measures for `.mscz`), which loops it, plus
  * click-to-seek on the nearest measure.
  *
  * Positions are stored as a **fraction (0-1) of the page's own width/height**
@@ -90,7 +90,7 @@ export class CalibrationOverlay {
     this.onSelectCallback = callback
   }
 
-  /** Point indices (`pointIndex`, `PointRange`) are always in time-sorted order — matches the order `pdf_calibration::save_points`/`tempo_map` use server-side, so `main.ts`'s loop-range derivation can treat "index" and "time order" as the same thing. */
+  /** Point indices (`pointIndex`, `PointRange`) are always in time-sorted order — matches the order `pdf_calibration::save_points`/`tempo_map` use server-side, so the practice view's loop-range derivation can treat "index" and "time order" as the same thing. */
   setPoints(points: CalibrationPoint[]): void {
     this.points = [...points].sort((a, b) => a.time_ms - b.time_ms)
     this.render()
@@ -101,7 +101,7 @@ export class CalibrationOverlay {
     return this.points
   }
 
-  /** Highlights the point currently playing (driven by main.ts's PDF cursor poller), or clears it with `null` on stop. */
+  /** Highlights the point currently playing (driven by the practice view's PDF cursor), or clears it with `null` on stop. */
   setPlayingIndex(index: number | null): void {
     this.playingIndex = index
     this.render()
@@ -113,43 +113,17 @@ export class CalibrationOverlay {
   }
 
   /**
-   * CV barline-detection assist (`crates/cv-barline`, optional):
-   * directly adds a real calibration point for every detected barline x on
-   * the current page (across all detected staff systems), auto-numbering
-   * them in reading order (system top-to-bottom, then x left-to-right
-   * within a system) — no separate "suggestion, click to confirm" step. The
-   * detector can and does produce false positives (stems, chord stacks —
-   * see cv-barline's module docs). There's no manual correction UI for
-   * individual measures (see this file's module docs) — if the detector
-   * gets a page wrong, the fix is re-running this (or `clearAllPoints` then
-   * re-scanning), not treated as guaranteed-correct on the first pass.
-   */
-  addPointsFromBarlines(systems: StaffSystem[]): void {
-    const canvas = this.stage.querySelector('canvas')
-    if (!canvas) return
-    const newPoints = this.pointsFromBarlines(
-      this.currentPage,
-      systems,
-      nextMeasure(this.points),
-      nextTimeMs(this.points, this.measureMs),
-      canvas.width,
-      canvas.height,
-    )
-    if (newPoints.length === 0) return
-    this.points = [...this.points, ...newPoints].sort((a, b) => a.time_ms - b.time_ms)
-    this.render()
-    this.onChangeCallback?.(this.points)
-  }
-
-  /**
-   * Same idea as `addPointsFromBarlines`, but for a whole-document scan
-   * (`main.ts`'s auto-scan-on-open): takes one `(page, systems)` pair per
-   * *already-rendered* page (so this method does no rendering/detection
-   * itself — that's main.ts's job, since it needs the live canvas/API
-   * calls), with measure numbers and `time_ms` continuing to increment
-   * across the whole document rather than resetting per page. Fires
-   * `onChange` exactly once at the end (not once per page) — a 45-page scan
-   * would otherwise trigger 45 redundant saves of a growing array.
+   * CV barline-detection assist (`crates/cv-barline`) for a whole-document
+   * scan: adds a point for every detected barline, auto-numbered in reading
+   * order (page, then system top-to-bottom, then x left-to-right) — no
+   * "suggestion, click to confirm" step. The detector can produce false
+   * positives (stems, chord stacks — see cv-barline's module docs); the fix
+   * is a rescan, not hand correction (see this file's module docs).
+   *
+   * Takes one `(page, systems)` pair per *already-rendered* page — rendering
+   * and detection are the caller's job — with measure numbers and `time_ms`
+   * continuing across the whole document. Fires `onChange` once at the end,
+   * not once per page (a 45-page scan would otherwise save 45 times).
    */
   addPointsFromBarlinesAcrossPages(
     pageResults: { page: number; systems: StaffSystem[]; canvasWidth: number; canvasHeight: number }[],

@@ -23,7 +23,6 @@ import {
   setMutedStreams,
   setMetronomeEnabled,
   setMetronomeVolume,
-  contentHash,
   recordRecentFile,
   hashBytes,
   getPdfTempo,
@@ -50,34 +49,15 @@ import { RatingStars } from './RatingStars'
 import { TabBar, type TabInfo } from './TabBar'
 import type { CalibrationPoint, KnowledgeLevel, MidiStream, Piece, StaffRole, StaffSystem, Timeline, TimelineEvent } from '../types'
 import { loopRegionForElidRange } from '../loop-region'
-import { saveSession, loadWideLayoutPref, saveWideLayoutPref, type Session } from '../session'
+import { saveSession, type Session } from '../session'
+import { loadWideLayoutPref, saveWideLayoutPref, loadMetronomeVolume, saveMetronomeVolume, loadMeasureMarkersVisible, saveMeasureMarkersVisible } from '../prefs'
 import { initTheme, applyTheme, THEME_LABELS, THEME_ICONS, type Theme } from '../theme'
 import { icon } from '../icons'
+import { setPressed, isTextEntry } from '../dom'
+import { errorMessage, baseName, indexAtOrBefore } from '../util'
 
-/**
- * Everything that used to be a single set of global variables/objects,
- * bundled per open file (keyed by file hash) so switching tabs swaps state
- * wholesale instead of mutating shared globals. `pageView`/`selectionOverlay`
- * each own DOM-cached state (rendered SVG pages, measure selection boxes)
- * tied to a specific container element — one dedicated, hidden/shown
- * `pageContainerEl` per tab, rather than one shared instance repointed at a
- * new score, so switching back to an already-open tab never re-fetches
- * already-rendered pages (the "no re-fetch lag" requirement).
- *
- * Two kinds: `.mscz` tabs (real note data, full timeline/pieces) and
- * PDF tabs (no note data, just rendered pages + user-calibrated
- * tempo points for metronome-only playback). A discriminated union rather
- * than one shape with optional fields, since the two kinds share almost
- * nothing beyond "a tab with a title and a page area."
- */
 /** stopped: head at rest, no audio engine activity. playing: Cursor is polling. paused: frozen mid-playback, resumable from exactly this position. */
 type TransportState = 'stopped' | 'playing' | 'paused'
-
-/** Toggle-button "on" state: the tonal highlight plus the matching ARIA state. */
-function setPressed(el: HTMLElement, on: boolean): void {
-  el.classList.toggle('active', on)
-  el.setAttribute('aria-pressed', String(on))
-}
 
 /** Which staves of a `.mscz` sound: both, or just the upper/lower one of each multi-staff part (a piano's right/left hand). */
 type StaffMode = 'both' | 'upper' | 'lower'
@@ -142,6 +122,22 @@ interface LoadedScore {
   loadedBytes: Uint8Array
 }
 
+/**
+ * Everything that used to be a single set of global variables/objects,
+ * bundled per open file (keyed by file hash) so switching tabs swaps state
+ * wholesale instead of mutating shared globals. `pageView`/`selectionOverlay`
+ * each own DOM-cached state (rendered SVG pages, measure selection boxes)
+ * tied to a specific container element — one dedicated, hidden/shown
+ * `pageContainerEl` per tab, rather than one shared instance repointed at a
+ * new score, so switching back to an already-open tab never re-fetches
+ * already-rendered pages (the "no re-fetch lag" requirement).
+ *
+ * Two kinds: `.mscz` tabs (real note data, full timeline/pieces) and
+ * PDF tabs (no note data, just rendered pages + user-calibrated
+ * tempo points for metronome-only playback). A discriminated union rather
+ * than one shape with optional fields, since the two kinds share almost
+ * nothing beyond "a tab with a title and a page area."
+ */
 interface MsczTabState {
   kind: 'mscz'
   fileHash: string
@@ -256,6 +252,42 @@ function remapPointTime(ms: number, old: CalibrationPoint[], fresh: CalibrationP
   const t = (ms - old[i].time_ms) / span
   return fresh[i].time_ms + t * (fresh[i + 1].time_ms - fresh[i].time_ms)
 }
+
+/**
+ * The loop over a PDF selection: from the first selected measure's point to
+ * the next point after the last one (or, for the final measure, one measure
+ * past it at the spacing of the last two).
+ */
+function loopRegionForPointRange(points: CalibrationPoint[], range: PointRange): [number, number] | null {
+  const startMs = points[range.startIndex]?.time_ms
+  if (startMs === undefined) return null
+  const last = points[points.length - 1].time_ms
+  const measureMs = points.length >= 2 ? last - points[points.length - 2].time_ms : 2000
+  const endMs = points[range.endIndex + 1]?.time_ms ?? last + measureMs
+  return [startMs, endMs]
+}
+
+/** Status-chip text for a selection of 0-based measures `first`..`last`, numbered from 1 like the printed score. */
+function measureRangeText(first: number, last: number): string {
+  return first === last ? `Measure ${first + 1}` : `Measures ${first + 1}–${last + 1}`
+}
+
+const LOOP_STATUS = 'Looping the selection'
+
+function measureCountText(tab: PdfTabState): string {
+  return `${tab.points.length} measure(s) detected.`
+}
+
+/**
+ * A tab whose file couldn't be hashed (no desktop backend, or hashing
+ * failed) is keyed by a made-up id instead — enough to tell tabs apart, but
+ * nothing (markers, rating, pin, measures) can be stored under it.
+ */
+const UNTRACKED_PREFIX = 'untracked-'
+let untrackedCount = 0
+const untrackedKey = (): string => `${UNTRACKED_PREFIX}${++untrackedCount}`
+const isTracked = (tab: { fileHash: string }): boolean => !tab.fileHash.startsWith(UNTRACKED_PREFIX)
+
 const PDF_BASE_WIDTH = 700
 const PDF_ZOOM_STEP = 0.25
 const PDF_MIN_ZOOM = 0.5
@@ -708,32 +740,18 @@ export class PracticeView {
       })
     }
 
-    const MARKERS_KEY = 'lyrica-measure-markers-visible'
     const markersToggle = this.root.querySelector<HTMLButtonElement>('#toggle-measure-markers-btn')!
-    const EYE_OPEN = icon('eye', 18)
-    const EYE_OFF = icon('eye_off', 18)
     const setMarkersVisible = (visible: boolean): void => {
       this.pageContainerEl.classList.toggle('hide-measure-markers', !visible)
-      markersToggle.innerHTML = visible ? EYE_OPEN : EYE_OFF
-      markersToggle.setAttribute('aria-pressed', String(visible))
+      markersToggle.innerHTML = icon(visible ? 'eye' : 'eye_off', 18)
       markersToggle.title = visible ? 'Hide measure markers' : 'Show measure markers'
-      markersToggle.classList.toggle('active', visible)
+      setPressed(markersToggle, visible)
     }
-    let markersVisible = true
-    try {
-      markersVisible = localStorage.getItem(MARKERS_KEY) !== '0'
-    } catch {
-      // localStorage unavailable — default stands.
-    }
-    setMarkersVisible(markersVisible)
+    setMarkersVisible(loadMeasureMarkersVisible())
     markersToggle.addEventListener('click', () => {
-      markersVisible = !markersVisible
-      setMarkersVisible(markersVisible)
-      try {
-        localStorage.setItem(MARKERS_KEY, markersVisible ? '1' : '0')
-      } catch {
-        // Best-effort persistence only.
-      }
+      const visible = this.pageContainerEl.classList.contains('hide-measure-markers')
+      setMarkersVisible(visible)
+      saveMeasureMarkersVisible(visible)
     })
 
     this.rescanMeasuresBtn.addEventListener('click', async () => {
@@ -741,6 +759,7 @@ export class PracticeView {
       if (!active || active.kind !== 'pdf') return
       const count = active.calibrationOverlay.getPoints().length
       if (count > 0 && !window.confirm(`Clear and rescan all ${count} marked measure(s) for this file? This can't be undone.`)) return
+      await this.stopActive() // the measures it's playing are about to go
       active.calibrationOverlay.clearAllPoints()
       this.syncRightPanePoints(active)
       this.rescanMeasuresBtn.disabled = true
@@ -813,60 +832,7 @@ export class PracticeView {
     this.playBtn.addEventListener('click', () => this.togglePlayPause())
     this.stopBtn.addEventListener('click', () => void this.stopActive())
 
-    /** Spacebar toggles play/pause for the active tab, like a standard media player — same logic as the Play button's own click handler. */
-    window.addEventListener('keydown', (e) => {
-      if (e.key !== ' ' && e.code !== 'Space') return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON' || target.tagName === 'SELECT')) return
-      if (!this.isVisible()) return
-      e.preventDefault()
-      this.togglePlayPause()
-    })
-
-    /** Escape puts down the active marker tool if there is one, else stops playback outright, like the Stop button — a distinct action from Space's play/pause toggle. */
-    window.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      if (!this.isVisible()) return
-      if (this.markerOverlay.activeTool) {
-        this.markerOverlay.setTool(null)
-        return
-      }
-      void this.stopActive()
-    })
-
-    /** T / G pick up the text / fingering marker tool (pressing it again puts it down). G rather than F, which is already zen mode. */
-    window.addEventListener('keydown', (e) => {
-      const tool: MarkerTool | null = e.key === 't' || e.key === 'T' ? 'text' : e.key === 'g' || e.key === 'G' ? 'fingering' : null
-      if (!tool || e.ctrlKey || e.metaKey || e.altKey) return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      if (!this.isVisible() || !this.markerOverlay.available) return
-      e.preventDefault()
-      this.toggleMarkerTool(tool)
-    })
-
-    /** F toggles zen mode (hide toolbar/sidebar/tab-bar, sheet only) — every other shortcut keeps working since they're all window-level listeners gated on isVisible(), never on whether the now-hidden controls are present in the DOM. */
-    window.addEventListener('keydown', (e) => {
-      if (e.key !== 'f' && e.key !== 'F') return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      if (!this.isVisible()) return
-      e.preventDefault()
-      this.toggleZenMode()
-    })
-
-    /** M toggles the metronome — same checkbox the Metronome label already drives, just reachable without clicking it. */
-    window.addEventListener('keydown', (e) => {
-      if (e.key !== 'm' && e.key !== 'M') return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      if (!this.isVisible()) return
-      if (this.metronomeBtn.disabled) return
-      e.preventDefault()
-      this.setMetronomeOn(!this.metronomeOn)
-    })
+    window.addEventListener('keydown', (e) => this.handleShortcut(e))
 
     if (isTauri()) {
       // Desktop: use the native file dialog instead of the plain HTML file
@@ -899,17 +865,6 @@ export class PracticeView {
       if (e.key === 'Enter') this.goToMeasureFromInput()
     })
 
-    /** Left/Right arrow keys navigate pages, like a standard document viewer — ignored while a text input/button/select has focus (arrow keys have native meaning there: caret movement, button/option navigation). */
-    window.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON' || target.tagName === 'SELECT')) return
-      if (!this.isVisible()) return
-      e.preventDefault()
-      if (e.key === 'ArrowLeft') this.goToPrevPage()
-      else this.goToNextPage()
-    })
-
     if (isTauri()) {
       // Desktop: dropped paths come from the OS, read as bytes via tauri-plugin-fs.
       // (dynamic imports keep these Tauri-only packages out of the web/server bundle)
@@ -927,7 +882,7 @@ export class PracticeView {
             const path = event.payload.paths.find(isOpenableFile) ?? event.payload.paths[0]
             if (!path) return
             const bytes = await readFile(path)
-            const filename = path.split(/[/\\]/).pop() ?? path
+            const filename = baseName(path)
             await this.openBytes(bytes, filename, path)
           })
         },
@@ -956,19 +911,49 @@ export class PracticeView {
       })
     }
 
-    // Manual test hooks retained for Playwright/manual verification during development.
-    ;(window as unknown as { __lyricaOpenBytes: (bytes: Uint8Array, filename: string) => Promise<void> }).__lyricaOpenBytes = (
-      bytes: Uint8Array,
-      filename: string,
-    ) => this.openBytes(bytes, filename, null)
-    ;(window as unknown as { __lyricaPageView: () => PageDisplay | null }).__lyricaPageView = () => {
-      const active = this.activeTab()
-      return active?.kind === 'mscz' ? active.pageView : null
+    // Dev hook: opens bytes as if dropped, for driving the app from a browser automation script (e.g. a smoke test).
+    ;(window as unknown as { __lyricaOpenBytes: (bytes: Uint8Array, filename: string) => Promise<void> }).__lyricaOpenBytes = (bytes, filename) =>
+      this.openBytes(bytes, filename, null)
+  }
+
+  /**
+   * The practice view's keyboard shortcuts: Space play/pause, Esc put down
+   * the marker tool or stop, arrows turn pages, F zen mode, M metronome, T/G
+   * text/fingering marker (G because F is taken). Window-level, so they keep
+   * working in zen mode with the controls hidden; ignored while this view is
+   * hidden or the user is typing. Space and the arrows also leave a focused
+   * button alone — Space presses it.
+   */
+  private handleShortcut(e: KeyboardEvent): void {
+    if (!this.isVisible() || isTextEntry(e.target)) return
+    const onButton = e.target instanceof HTMLButtonElement
+    switch (e.key) {
+      case ' ':
+        if (onButton) return
+        this.togglePlayPause()
+        break
+      case 'ArrowLeft':
+        if (onButton) return
+        this.goToPrevPage()
+        break
+      case 'ArrowRight':
+        if (onButton) return
+        this.goToNextPage()
+        break
+      case 'Escape':
+        if (this.markerOverlay.activeTool) this.markerOverlay.setTool(null)
+        else void this.stopActive()
+        return
+      default: {
+        if (e.ctrlKey || e.metaKey || e.altKey) return
+        const key = e.key.toLowerCase()
+        if (key === 'f') this.toggleZenMode()
+        else if (key === 'm' && !this.metronomeBtn.disabled) this.setMetronomeOn(!this.metronomeOn)
+        else if ((key === 't' || key === 'g') && this.markerOverlay.available) this.toggleMarkerTool(key === 't' ? 'text' : 'fingering')
+        else return
+      }
     }
-    ;(window as unknown as { __lyricaGetTimeline: () => Timeline | null }).__lyricaGetTimeline = () => {
-      const active = this.activeTab()
-      return active?.kind === 'mscz' ? active.timeline : null
-    }
+    e.preventDefault()
   }
 
   /** Called every time a file finishes opening and is recorded as a recent file. */
@@ -980,13 +965,14 @@ export class PracticeView {
     return this.tabs.size > 0
   }
 
+  /** Start time of each measure the head can sit on: the timeline's (unrolled) events, or a PDF's measure points. */
+  private measureTimes(tab: TabState): number[] {
+    return tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.calibrationOverlay.getPoints().map((p) => p.time_ms)
+  }
+
   /** Where `tab`'s head is, in `SessionTab.position` terms. */
   private sessionPosition(tab: TabState): number {
-    const times =
-      tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.calibrationOverlay.getPoints().map((p) => p.time_ms)
-    let index = 0
-    for (let i = 0; i < times.length && times[i] <= tab.headMs; i++) index = i
-    return index
+    return Math.max(0, indexAtOrBefore(this.measureTimes(tab), tab.headMs))
   }
 
   /** Writes the open files and their head positions to storage — a no-op while a restore is still opening them, which would otherwise save a partial list. */
@@ -1012,9 +998,7 @@ export class PracticeView {
         await this.openPath(saved.path)
         const tab = Array.from(this.tabs.values()).find((t) => t.path === saved.path)
         if (!tab) continue
-        const times =
-          tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.calibrationOverlay.getPoints().map((p) => p.time_ms)
-        const ms = times[saved.position]
+        const ms = this.measureTimes(tab)[saved.position]
         if (ms !== undefined && this.activeHash === tab.fileHash) await this.seekActive(tab, ms)
         else if (ms !== undefined) tab.headMs = ms
       }
@@ -1099,53 +1083,36 @@ export class PracticeView {
     this.tabBar.setTabs(tabInfos, this.activeHash)
   }
 
-  /**
-   * Converts a drag-selected elid range to a `[loop_start_ms, loop_end_ms]`
-   * pair in the timeline's flattened (1.0x) space, for `setLoopRegion`.
-   * `loop_end_ms` is the start time of the event *after* the last matching
-   * one (or the timeline's duration if the selection reaches the end), so the
-   * loop plays out the full duration of the last selected measure rather than
-   * cutting off at its start.
-   */
-  private loopRegionForSelection(timeline: Timeline, range: MeasureRange, headMs: number): [number, number] | null {
-    return loopRegionForElidRange(timeline, range.startElid, range.endElid, headMs)
+  /** Arms `tab`'s loop over `region` (`[start_ms, end_ms]` in the 1.0x timeline), or clears it with `null`. */
+  private async setLoop(tab: TabState, region: [number, number] | null): Promise<void> {
+    tab.loopRegion = region
+    if (this.activeHash !== tab.fileHash) return
+    this.loopStatusEl.textContent = region ? LOOP_STATUS : ''
+    await setLoopRegion(region)
   }
 
-  private async setLoop(range: MeasureRange | null): Promise<void> {
-    const active = this.activeTab()
-    if (!active || active.kind !== 'mscz') return
-    active.loopRegion = (active.timeline && range && this.loopRegionForSelection(active.timeline, range, active.headMs)) || null
-    this.loopStatusEl.textContent = active.loopRegion ? 'Looping selected measures' : ''
-    await setLoopRegion(active.loopRegion)
+  /** The loop a `.mscz` selection plays: one pass over the selected measures, the one nearest the head. */
+  private msczLoopRegion(tab: MsczTabState, range: MeasureRange | null): [number, number] | null {
+    return (range && tab.timeline && loopRegionForElidRange(tab.timeline, range.startElid, range.endElid, tab.headMs)) || null
   }
 
-  /**
-   * Same idea as `loopRegionForSelection`, but over calibration points
-   * instead of `TimelineEvent`s — calibration points are "converting the PDF
-   * to .mscz, but only the measure-boundary part," so this mirrors
-   * `loopRegionForSelection`'s "end at the start of the next item after the
-   * selection" rule exactly, just against `points[]`/`time_ms` instead of
-   * `timeline.events[]`.
-   */
-  private loopRegionForPointRange(points: CalibrationPoint[], range: PointRange): [number, number] | null {
-    if (points.length === 0) return null
-    const startMs = points[range.startIndex]?.time_ms
-    if (startMs === undefined) return null
-    const last = points[points.length - 1].time_ms
-    const measureMs = points.length >= 2 ? last - points[points.length - 2].time_ms : 2000
-    const endMs = points[range.endIndex + 1]?.time_ms ?? last + measureMs
-    return [startMs, endMs]
+  /** Makes `range` (or nothing) `tab`'s measure selection: arms the loop over it, moves the head to its start and updates the status text. The overlay's own highlight is the caller's business. */
+  private applyMsczSelection(tab: MsczTabState, range: MeasureRange | null): void {
+    tab.selection = range
+    const region = this.msczLoopRegion(tab, range)
+    void this.setLoop(tab, region)
+    if (region) void this.seekActive(tab, region[0])
+    if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = range ? measureRangeText(range.startElid, range.endElid) : ''
   }
 
-  private async setPdfLoop(range: PointRange | null): Promise<void> {
-    const active = this.activeTab()
-    if (!active || active.kind !== 'pdf') return
-    const points = active.calibrationOverlay.getPoints()
-    active.loopRegion = (range && this.loopRegionForPointRange(points, range)) || null
-    this.loopStatusEl.textContent = active.loopRegion
-      ? `Looping measures ${range!.startIndex}-${range!.endIndex}`
-      : ''
-    await setLoopRegion(active.loopRegion)
+  /** The PDF twin of `applyMsczSelection`, which also highlights `range` on every pane (the one it was made on included — harmless). */
+  private applyPdfSelection(tab: PdfTabState, range: PointRange | null): void {
+    tab.selectedRange = range
+    for (const pane of this.pdfPanes(tab)) pane.calibrationOverlay.setSelection(range)
+    const region = range && loopRegionForPointRange(tab.calibrationOverlay.getPoints(), range)
+    void this.setLoop(tab, region)
+    if (region) void this.seekActive(tab, region[0])
+    if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = range ? measureRangeText(range.startIndex, range.endIndex) : ''
   }
 
   /** Shows the staff selector only for a `.mscz` with a multi-staff part (a single-staff score has nothing to choose), reflecting that tab's choice. */
@@ -1210,21 +1177,28 @@ export class PracticeView {
     void setPlaybackSpeed(speed)
   }
 
+  /**
+   * "Go to measure": moves the head to the start of printed measure
+   * `measureIndex` (0-based), turning to its page. A `.mscz` measure is
+   * looked up by its printed position (`source_elid`), not its index in the
+   * repeats-unrolled timeline — those only agree up to the first repeat — and
+   * in a repeated section the pass nearest the head wins, as for a click.
+   */
   private jumpToMeasure(measureIndex: number): void {
     const active = this.activeTab()
     if (!active) return
     if (active.kind === 'mscz') {
-      if (!active.timeline) return
-      const event = active.timeline.events.find((e) => e.measure_index === measureIndex)
-      if (!event) return
-      if (!active.pageView.stageFor(event.page)) {
-        void active.pageView.showPage(event.page)
+      const event = active.timeline && this.eventForElidNearHead(active.timeline, measureIndex, active.headMs)
+      if (event) void this.seekActive(active, event.time_ms)
+      else if (!active.timeline) {
+        // No timeline (no desktop backend): no head to move, but the page can still turn.
+        const element = active.pageView.getPositions()?.elements[measureIndex]
+        if (element && !active.pageView.stageFor(element.page)) void active.pageView.showPage(element.page)
       }
       return
     }
     const point = active.calibrationOverlay.getPoints().find((p) => p.measure === measureIndex)
-    if (!point) return
-    if (!this.pdfPaneFor(active, point.page)) void this.showPdfPage(active, point.page)
+    if (point) void this.seekActive(active, point.time_ms)
   }
 
   /**
@@ -1294,9 +1268,7 @@ export class PracticeView {
     this.wideLayoutBtn.hidden = tab.kind !== 'mscz' || !isTauri()
     setPressed(this.wideLayoutBtn, tab.kind === 'mscz' && tab.wideLayout)
     void this.loadRatingForTab(tab)
-    // "untracked-" tabs have no stable file_hash (desktop hashing failed, or
-    // running outside Tauri), so there's nothing to persist markers under.
-    const markerHash = tab.fileHash.startsWith('untracked-')
+    const markerHash = !isTracked(tab)
       ? null
       : tab.kind === 'mscz' && tab.wideLayout
         ? `${tab.fileHash}-wide` // markers are page positions, which only mean something in the layout they were placed on
@@ -1324,10 +1296,8 @@ export class PracticeView {
       this.pageIndicatorEl.textContent = `Page ${tab.pageView.page + 1} / ${tab.pageView.pages}`
       this.prevBtn.disabled = tab.pageView.page <= 0
       this.nextBtn.disabled = tab.pageView.page >= tab.pageView.pages - 1
-      this.selectionStatusEl.textContent = tab.selection
-        ? this.msczSelectionText(tab.selection)
-        : ''
-      this.loopStatusEl.textContent = tab.loopRegion ? 'Looping selected measures' : ''
+      this.selectionStatusEl.textContent = tab.selection ? measureRangeText(tab.selection.startElid, tab.selection.endElid) : ''
+      this.loopStatusEl.textContent = tab.loopRegion ? LOOP_STATUS : ''
       this.setZoomIndicator(tab.pageView.getZoom())
       this.zoomOutBtn.disabled = tab.pageView.getZoom() <= MIN_ZOOM
       this.zoomInBtn.disabled = tab.pageView.getZoom() >= MAX_ZOOM
@@ -1356,11 +1326,9 @@ export class PracticeView {
     } else {
       tab.canvasContainer.appendChild(this.headMarker.el)
       tab.transportState = 'stopped'
-      this.selectionStatusEl.textContent = tab.selectedRange
-        ? `Selected measures ${tab.selectedRange.startIndex}-${tab.selectedRange.endIndex}`
-        : ''
-      this.loopStatusEl.textContent = tab.loopRegion ? 'Looping measures' : ''
-      this.calibrationStatusEl.textContent = this.measureStatusText(tab)
+      this.selectionStatusEl.textContent = tab.selectedRange ? measureRangeText(tab.selectedRange.startIndex, tab.selectedRange.endIndex) : ''
+      this.loopStatusEl.textContent = tab.loopRegion ? LOOP_STATUS : ''
+      this.calibrationStatusEl.textContent = measureCountText(tab)
       this.setZoomIndicator(tab.zoom)
       this.zoomOutBtn.disabled = tab.zoom <= PDF_MIN_ZOOM
       this.zoomInBtn.disabled = tab.zoom >= PDF_MAX_ZOOM
@@ -1442,7 +1410,7 @@ export class PracticeView {
     }
     this.showPdfTempo(tab)
 
-    if (!tab.fileHash.startsWith('untracked-')) {
+    if (isTracked(tab)) {
       void savePdfTempo(tab.fileHash, { bpm: tab.bpm, beats_per_measure: tab.numerator }).catch((e) =>
         console.error('Failed to save PDF tempo:', e),
       )
@@ -1456,14 +1424,9 @@ export class PracticeView {
     }
   }
 
-  /** Measures are placed entirely by the CV auto-detector now (see `CalibrationOverlay`'s module docs) — this just reports the count, not an editable-mode status. */
-  private measureStatusText(tab: PdfTabState): string {
-    return `${tab.points.length} measure(s) detected.`
-  }
-
   /** Shows/loads the current tab's "knowledge level" rating in the status bar — hidden entirely for a tab with no stable file_hash (desktop hashing failed, or running outside Tauri), since rating has nothing to key off. */
   private async loadRatingForTab(tab: TabState): Promise<void> {
-    if (!isTauri() || tab.fileHash.startsWith('untracked-')) {
+    if (!isTauri() || !isTracked(tab)) {
       this.ratingMountEl.style.display = 'none'
       this.pinBtn.hidden = true
       return
@@ -1504,7 +1467,7 @@ export class PracticeView {
 
   private async togglePinForActiveTab(): Promise<void> {
     const active = this.activeTab()
-    if (!active || active.path === null || active.fileHash.startsWith('untracked-')) return
+    if (!active || active.path === null || !isTracked(active)) return
     const pin = !this.pinBtn.classList.contains('pinned')
     try {
       if (pin) await pinFile(active.path, active.fileHash, active.title)
@@ -1518,7 +1481,7 @@ export class PracticeView {
 
   private async handleRatingChange(level: KnowledgeLevel | null): Promise<void> {
     const active = this.activeTab()
-    if (!active || active.fileHash.startsWith('untracked-')) return
+    if (!active || !isTracked(active)) return
     try {
       const applied = await setKnowledgeLevel(active.fileHash, level)
       this.ratingStars.setLevel(applied)
@@ -1692,7 +1655,7 @@ export class PracticeView {
       }
     } catch (e) {
       console.error(`Failed to open ${filename}:`, e)
-      this.statusEl.textContent = `Failed to open ${filename}: ${e instanceof Error ? e.message : String(e)}`
+      this.statusEl.textContent = `Failed to open ${filename}: ${errorMessage(e)}`
     } finally {
       this.endLoading()
     }
@@ -1706,7 +1669,7 @@ export class PracticeView {
    * their click.
    */
   async openPath(path: string): Promise<void> {
-    const filename = path.split(/[/\\]/).pop() ?? path
+    const filename = baseName(path)
     this.beginLoading(filename)
     try {
       this.setLoadingStep('Reading file…')
@@ -1715,7 +1678,7 @@ export class PracticeView {
       await this.openBytes(bytes, filename, path)
     } catch (e) {
       console.error(`Failed to read ${path}:`, e)
-      this.statusEl.textContent = `Failed to open ${filename}: ${e instanceof Error ? e.message : String(e)}`
+      this.statusEl.textContent = `Failed to open ${filename}: ${errorMessage(e)}`
     } finally {
       this.endLoading()
     }
@@ -1823,22 +1786,6 @@ export class PracticeView {
     return { pageView, selectionOverlay }
   }
 
-  /** Makes `range` (or nothing) `tab`'s measure selection: arms the loop over it, moves the head to its start and updates the status text. The overlay's own highlight is the caller's business. */
-  private applyMsczSelection(tab: MsczTabState, range: MeasureRange | null): void {
-    tab.selection = range
-    void this.setLoop(range)
-    if (range && tab.timeline) {
-      const loopRegion = this.loopRegionForSelection(tab.timeline, range, tab.headMs)
-      if (loopRegion) void this.seekActive(tab, loopRegion[0])
-    }
-    if (this.activeHash !== tab.fileHash) return
-    this.selectionStatusEl.textContent = range ? this.msczSelectionText(range) : ''
-  }
-
-  private msczSelectionText(range: MeasureRange): string {
-    return `Selected measures (elid ${range.startElid}-${range.endElid})`
-  }
-
   /**
    * Loads a score into webmscore's engine, ready to render: the whole
    * adapt → (widen) → open → upgrade pipeline, shared by opening a file and by
@@ -1921,7 +1868,7 @@ export class PracticeView {
     try {
       loaded = await this.loadEngineScore(originalBytes, format, wideLayout)
     } catch (e) {
-      this.statusEl.textContent = `Failed to open ${filename}: ${e instanceof Error ? e.message : String(e)}`
+      this.statusEl.textContent = `Failed to open ${filename}: ${errorMessage(e)}`
       return
     }
     const { score, loadedBytes, title: scoreTitle } = loaded
@@ -1936,12 +1883,10 @@ export class PracticeView {
     if (isTauri()) {
       try {
         this.setLoadingStep('Checking file…')
-        // `contentHash` sniffs a MuseScore version out of the zip, which
-        // MusicXML has none of — plain content hashing it is.
-        fileHash = isMusicXml ? await hashBytes(originalBytes) : await contentHash(originalBytes, filename)
+        fileHash = await hashBytes(originalBytes)
       } catch (e) {
         console.error('Failed to compute file hash:', e)
-        this.statusEl.textContent = `${title} opened, but markers/tabs are unavailable: ${e instanceof Error ? e.message : String(e)}`
+        this.statusEl.textContent = `${title} opened, but markers/tabs are unavailable: ${errorMessage(e)}`
       }
     }
 
@@ -1965,7 +1910,7 @@ export class PracticeView {
 
     const tabState: MsczTabState = {
       kind: 'mscz',
-      fileHash: fileHash ?? `untracked-${Date.now()}`,
+      fileHash: fileHash ?? untrackedKey(),
       path,
       title,
       score,
@@ -2083,7 +2028,7 @@ export class PracticeView {
     try {
       doc = await loadPdf(bytes)
     } catch (e) {
-      this.statusEl.textContent = `Failed to open ${filename}: ${e instanceof Error ? e.message : String(e)}`
+      this.statusEl.textContent = `Failed to open ${filename}: ${errorMessage(e)}`
       return
     }
 
@@ -2095,7 +2040,7 @@ export class PracticeView {
         fileHash = await hashBytes(originalBytes)
       } catch (e) {
         console.error('Failed to compute file hash:', e)
-        this.statusEl.textContent = `${title} opened, but calibration is unavailable: ${e instanceof Error ? e.message : String(e)}`
+        this.statusEl.textContent = `${title} opened, but calibration is unavailable: ${errorMessage(e)}`
       }
     }
 
@@ -2116,7 +2061,7 @@ export class PracticeView {
 
     const tabState: PdfTabState = {
       kind: 'pdf',
-      fileHash: fileHash ?? `untracked-${Date.now()}`,
+      fileHash: fileHash ?? untrackedKey(),
       path,
       title,
       doc,
@@ -2145,35 +2090,19 @@ export class PracticeView {
       headMs: 0,
     }
 
-    calibrationOverlay.onSelect((range) => {
-      tabState.selectedRange = range
-      tabState.anchorIndex = range?.startIndex ?? null
-      for (const pane of tabState.extraPanes) pane.calibrationOverlay.setSelection(range)
-      void this.setPdfLoop(range)
-      if (range) {
-        const loopRegion = this.loopRegionForPointRange(calibrationOverlay.getPoints(), range)
-        if (loopRegion) void this.seekActive(tabState, loopRegion[0])
-      }
-      if (this.activeHash !== tabState.fileHash) return
-      this.selectionStatusEl.textContent = range
-        ? `Selected measures ${range.startIndex}-${range.endIndex}`
-        : ''
-    })
-
-    calibrationOverlay.onSeek((pointIndex, extend) => this.handlePdfSeek(tabState, calibrationOverlay, pointIndex, extend))
+    this.wirePdfPaneInteractions(tabState, calibrationOverlay)
 
     calibrationOverlay.onChange((points) => {
       tabState.points = points
-      if (!tabState.fileHash.startsWith('untracked-')) {
+      if (isTracked(tabState)) {
         void saveCalibrationPoints(tabState.fileHash, points).catch((e) =>
           console.error('Failed to save calibration points:', e),
         )
       }
       if (this.activeHash !== tabState.fileHash) return
-      this.calibrationStatusEl.textContent = this.measureStatusText(tabState)
+      this.calibrationStatusEl.textContent = measureCountText(tabState)
       const hasAudio = points.length >= 2
-      const isPlaying = !this.stopBtn.disabled
-      this.playBtn.disabled = !hasAudio || isPlaying
+      this.renderTransportButtons(tabState.transportState, hasAudio)
       for (const btn of Object.values(this.speedButtons)) btn.disabled = !hasAudio
       this.metronomeBtn.disabled = !hasAudio
     })
@@ -2417,12 +2346,9 @@ export class PracticeView {
 
   /** Moves the always-visible head marker to `headMs` for the active `.mscz` tab, by finding the timeline event whose window contains it (same "last event at or before this time" rule Cursor's own poll lookup uses) — also flips to that event's page if needed, since the marker only makes sense on the currently-displayed page. */
   private updateMsczHeadMarker(tab: MsczTabState): void {
-    if (!tab.timeline || tab.timeline.events.length === 0) return
-    let event = tab.timeline.events[0]
-    for (const e of tab.timeline.events) {
-      if (e.time_ms > tab.headMs) break
-      event = e
-    }
+    const events = tab.timeline?.events ?? []
+    const event = events[indexAtOrBefore(this.measureTimes(tab), tab.headMs)]
+    if (!event) return
     if (!tab.pageView.stageFor(event.page)) void tab.pageView.showPage(event.page)
     if (this.activeHash !== tab.fileHash) return
     this.mountOverlaysOnPage(tab, event.page)
@@ -2430,16 +2356,11 @@ export class PracticeView {
     this.headMarker.setPosition((event.bbox.x / width) * 100, (event.bbox.y / height) * 100)
   }
 
-  /** Same idea as updateMsczHeadMarker, but over calibration points — nearest point at or before `headMs`. */
-  private updatePdfHeadMarker(tab: PdfTabState): void {
-    const points = tab.calibrationOverlay.getPoints()
-    if (points.length === 0) return
-    let point = points[0]
-    for (const p of points) {
-      if (p.time_ms > tab.headMs) break
-      point = p
-    }
-    if (!this.pdfPaneFor(tab, point.page)) void this.showPdfPage(tab, point.page)
+  /** Same idea as updateMsczHeadMarker, but over calibration points — nearest point at or before `headMs`. `turnPage: false` only places it if its page is showing. */
+  private updatePdfHeadMarker(tab: PdfTabState, turnPage = true): void {
+    const point = tab.calibrationOverlay.getPoints()[indexAtOrBefore(this.measureTimes(tab), tab.headMs)]
+    if (!point) return
+    if (turnPage && !this.pdfPaneFor(tab, point.page)) void this.showPdfPage(tab, point.page)
     if (this.activeHash !== tab.fileHash) return
     const pane = this.pdfPaneFor(tab, point.page)
     if (pane) pane.canvasContainer.appendChild(this.headMarker.el)
@@ -2471,13 +2392,10 @@ export class PracticeView {
       tab.selectionOverlay.setSelection(null)
     } else {
       tab.selectedRange = null
-      tab.calibrationOverlay.setSelection(null)
-      for (const pane of tab.extraPanes) pane.calibrationOverlay.setSelection(null)
+      for (const pane of this.pdfPanes(tab)) pane.calibrationOverlay.setSelection(null)
     }
-    if (this.activeHash !== tab.fileHash) return
-    this.selectionStatusEl.textContent = ''
-    if (tab.kind === 'mscz') await this.setLoop(null)
-    else await this.setPdfLoop(null)
+    if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = ''
+    await this.setLoop(tab, null)
   }
 
   /**
@@ -2487,10 +2405,9 @@ export class PracticeView {
    * single-piece file has its only boundary at measure 0, i.e. time 0.
    */
   private pieceStartMs(tab: MsczTabState, positionMs: number): number {
-    const events = tab.timeline?.events
-    if (!events || events.length === 0) return 0
-    let current = 0
-    while (current + 1 < events.length && events[current + 1].time_ms <= positionMs) current++
+    const events = tab.timeline?.events ?? []
+    const current = indexAtOrBefore(this.measureTimes(tab), positionMs)
+    if (current < 0) return 0
     const elid = events[current].source_elid
     const pieceStartElid = tab.pieces.reduce((best, p) => (p.start_measure_index <= elid ? Math.max(best, p.start_measure_index) : best), 0)
     for (let i = current; i >= 0; i--) {
@@ -2578,7 +2495,7 @@ export class PracticeView {
     }
     active.transportState = 'stopped'
     // Head resets to the active loop's start if one is set (loop stays
-    // armed across Stop, see setLoop/setPdfLoop), else to the start of the
+    // armed across Stop, see setLoop), else to the start of the
     // piece being played — never all the way back to the top of a
     // multi-piece file.
     active.headMs = active.loopRegion?.[0] ?? (active.kind === 'mscz' ? this.pieceStartMs(active, positionMs) : 0)
@@ -2712,7 +2629,7 @@ export class PracticeView {
       try {
         loaded = await this.loadEngineScore(tab.originalBytes, tab.format, wide)
       } catch (e) {
-        this.statusEl.textContent = `Couldn't change the layout: ${e instanceof Error ? e.message : String(e)}`
+        this.statusEl.textContent = `Couldn't change the layout: ${errorMessage(e)}`
         return
       }
 
@@ -2724,7 +2641,7 @@ export class PracticeView {
           timeline = (await importTimeline(positions, tab.midiBytes, loaded.loadedBytes)).timeline
         } catch (e) {
           loaded.score.destroy()
-          this.statusEl.textContent = `Couldn't change the layout: ${e instanceof Error ? e.message : String(e)}`
+          this.statusEl.textContent = `Couldn't change the layout: ${errorMessage(e)}`
           return
         }
       }
@@ -2813,6 +2730,7 @@ export class PracticeView {
       this.sizePdfScrollPanes(active)
       this.observePdfScroll(active)
       await this.showPdfScrollPage(active, active.currentPage)
+      this.updatePdfHeadMarker(active, false)
       return
     }
 
@@ -2827,41 +2745,27 @@ export class PracticeView {
       active.extraPanes = [{ canvasContainer: rightCanvasContainer, calibrationOverlay: rightCalibrationOverlay, currentPage: currentPage + 1 }]
     }
     await this.showPdfPage(active, currentPage)
+    this.updatePdfHeadMarker(active, false) // re-mount it (the old panes are gone) without leaving the page being read
   }
 
-  /** Wires a `CalibrationOverlay` (the right pane's — the primary/left one is already wired at tab construction) into the same selection/seek handling every pane shares, minus persistence (the primary pane alone owns `onChange` -> `saveCalibrationPoints`, since both panes always show the same underlying point list rather than independent copies — see `PdfTabState.rightPane`'s docs). */
+  /** Wires a pane's `CalibrationOverlay` into the selection/seek handling every pane shares. Only the primary pane also owns persistence (`onChange`), since every pane shows the same points. */
   private wirePdfPaneInteractions(tab: PdfTabState, overlay: CalibrationOverlay): void {
     overlay.onSelect((range) => {
-      tab.selectedRange = range
       tab.anchorIndex = range?.startIndex ?? null
-      tab.calibrationOverlay.setSelection(range)
-      void this.setPdfLoop(range)
-      if (range) {
-        const loopRegion = this.loopRegionForPointRange(overlay.getPoints(), range)
-        if (loopRegion) void this.seekActive(tab, loopRegion[0])
-      }
-      if (this.activeHash !== tab.fileHash) return
-      this.selectionStatusEl.textContent = range ? `Selected measures ${range.startIndex}-${range.endIndex}` : ''
+      this.applyPdfSelection(tab, range)
     })
-    overlay.onSeek((pointIndex, extend) => this.handlePdfSeek(tab, overlay, pointIndex, extend))
+    overlay.onSeek((pointIndex, extend) => this.handlePdfSeek(tab, pointIndex, extend))
   }
 
   /** A click on measure `pointIndex`: seeks there, or with shift selects (and loops) everything from the last-clicked measure (or the start of the current selection) to it. */
-  private handlePdfSeek(tab: PdfTabState, overlay: CalibrationOverlay, pointIndex: number, extend: boolean): void {
+  private handlePdfSeek(tab: PdfTabState, pointIndex: number, extend: boolean): void {
     const anchor = tab.anchorIndex ?? tab.selectedRange?.startIndex ?? null
     if (extend && anchor !== null) {
-      const range = { startIndex: Math.min(anchor, pointIndex), endIndex: Math.max(anchor, pointIndex) }
-      tab.selectedRange = range
-      tab.calibrationOverlay.setSelection(range)
-      for (const pane of tab.extraPanes) pane.calibrationOverlay.setSelection(range)
-      void this.setPdfLoop(range)
-      const loopRegion = this.loopRegionForPointRange(overlay.getPoints(), range)
-      if (loopRegion) void this.seekActive(tab, loopRegion[0])
-      if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = `Selected measures ${range.startIndex}-${range.endIndex}`
+      this.applyPdfSelection(tab, { startIndex: Math.min(anchor, pointIndex), endIndex: Math.max(anchor, pointIndex) })
       return
     }
     tab.anchorIndex = pointIndex
-    const point = overlay.getPoints()[pointIndex]
+    const point = tab.calibrationOverlay.getPoints()[pointIndex]
     if (point) void this.seekActive(tab, point.time_ms)
   }
 
@@ -2957,28 +2861,6 @@ function setStagePage(stage: HTMLElement, page: number | null): void {
   if (page === null) delete stage.dataset.page
   else stage.dataset.page = String(page)
   stage.dispatchEvent(new CustomEvent(PAGE_RENDERED_EVENT, { bubbles: true }))
-}
-
-const METRONOME_VOLUME_KEY = 'lyrica.metronomeVolume'
-const DEFAULT_METRONOME_VOLUME = 0.8
-
-/** Last-used metronome volume (0-1) — a per-machine convenience, so browser storage is enough; falls back to the default when storage is unavailable. */
-function loadMetronomeVolume(): number {
-  try {
-    const stored = Number(localStorage.getItem(METRONOME_VOLUME_KEY))
-    if (localStorage.getItem(METRONOME_VOLUME_KEY) !== null && Number.isFinite(stored)) return Math.min(1, Math.max(0, stored))
-  } catch {
-    // storage unavailable — default stands
-  }
-  return DEFAULT_METRONOME_VOLUME
-}
-
-function saveMetronomeVolume(volume: number): void {
-  try {
-    localStorage.setItem(METRONOME_VOLUME_KEY, String(volume))
-  } catch {
-    // storage unavailable — the setting just won't persist
-  }
 }
 
 function isPdfFile(name: string): boolean {

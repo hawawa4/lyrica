@@ -1,4 +1,5 @@
 import { icon } from './icons'
+import { readStored, writeStored } from './prefs'
 
 export type Theme = 'light' | 'dark' | 'paper'
 
@@ -11,24 +12,15 @@ function isTheme(value: string | null): value is Theme {
 
 /** Reads the persisted theme (if any), falling back to 'light'. Call once at startup before first paint. */
 export function initTheme(): Theme {
-  let theme: Theme = 'light'
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (isTheme(stored)) theme = stored
-  } catch {
-    // localStorage unavailable (private browsing etc.) — default stands.
-  }
+  const stored = readStored(STORAGE_KEY)
+  const theme: Theme = isTheme(stored) ? stored : 'light'
   applyTheme(theme)
   return theme
 }
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.setAttribute('data-theme', theme)
-  try {
-    localStorage.setItem(STORAGE_KEY, theme)
-  } catch {
-    // Best-effort persistence only.
-  }
+  writeStored(STORAGE_KEY, theme)
 }
 
 export function getTheme(): Theme {

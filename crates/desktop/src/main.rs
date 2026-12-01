@@ -50,7 +50,6 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::open_file,
             commands::adapt_score_for_engine,
             commands::widen_score_pages,
             commands::import_timeline,

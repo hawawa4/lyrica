@@ -3,7 +3,7 @@
  * currently sits — unlike the highlight box driven by `Cursor` (which only
  * exists while audio is actively polling/playing), this is always visible
  * once a score/PDF is open, including while stopped or paused. One instance
- * is created once in main.ts and re-mounted onto whichever tab's page-stage
+ * is created once by the practice view and re-mounted onto whichever tab's page-stage
  * is currently active, same lifecycle as `cursorBoxEl`.
  */
 export class PlaybackHeadMarker {

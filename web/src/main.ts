@@ -23,7 +23,7 @@ const practiceView = new PracticeView(container)
 // recent-files list (bump an entry's recency), never the scan results or
 // pinned list, so there's no reason to pay for another uncached recursive
 // library rescan on top of the one `render()` already does on route change.
-practiceView.onFileOpened(() => void libraryView.refreshRecentOnly())
+practiceView.onFileOpened(() => void libraryView.refreshRecent())
 
 libraryView.onOpen((path) => {
   void openFromLibrary(path)

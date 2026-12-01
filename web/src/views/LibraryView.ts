@@ -19,6 +19,15 @@ import { TagRail } from './TagRail'
 import { buildTagTree } from '../library-tags'
 import { UpdateNotice } from './UpdateNotice'
 import { icon } from '../icons'
+import { loadIncludePdfs, saveIncludePdfs } from '../prefs'
+import { baseName } from '../util'
+
+/** How often the library folder is re-walked in the background to pick up files added or removed while the app is open. */
+const BACKGROUND_RESCAN_MS = 5000
+
+function scanSignature(entries: LibraryEntry[]): string {
+  return entries.map((e) => e.path).sort().join('\n')
+}
 
 /**
  * Landing screen: pick a root folder to browse for scores, see what's
@@ -26,34 +35,8 @@ import { icon } from '../icons'
  * recent files, and a collapsible folder-tree view of the root folder's
  * contents with a search box to filter it. Desktop-only, like the
  * recent-files/markers/etc. APIs it calls. Opening any entry hands its path
- * up via `onOpen` — `main.ts` reads the bytes and switches to the practice
- * view, exactly like today's dialog/drag-drop open flow.
+ * up via `onOpen`; `main.ts` switches to the practice view, which reads it.
  */
-/** How often the library folder is re-walked in the background to pick up files added or removed while the app is open. */
-const BACKGROUND_RESCAN_MS = 5000
-
-const INCLUDE_PDFS_KEY = 'lyrica.libraryIncludePdfs'
-
-function loadIncludePdfs(): boolean {
-  try {
-    return localStorage.getItem(INCLUDE_PDFS_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
-
-function saveIncludePdfs(include: boolean): void {
-  try {
-    localStorage.setItem(INCLUDE_PDFS_KEY, include ? '1' : '0')
-  } catch {
-    // Best-effort: the default (show) stands next launch.
-  }
-}
-
-function scanSignature(entries: LibraryEntry[]): string {
-  return entries.map((e) => e.path).sort().join('\n')
-}
-
 export class LibraryView {
   readonly root: HTMLDivElement
   private readonly rootFolderLabel: HTMLSpanElement
@@ -230,11 +213,6 @@ export class LibraryView {
     this.onOpenCallback = callback
   }
 
-  /** Narrower than `refresh()` — call after a file finishes opening, so the recent-files list picks up the new entry without also paying for a full (uncached) library rescan that opening one file couldn't possibly have changed. */
-  async refreshRecentOnly(): Promise<void> {
-    await this.refreshRecent()
-  }
-
   private isPinned(fileHash: string | undefined): boolean {
     return !!fileHash && this.pinnedFiles.some((p) => p.file_hash === fileHash)
   }
@@ -323,7 +301,8 @@ export class LibraryView {
     this.pinnedPanel.render(this.pinnedFiles)
   }
 
-  private async refreshRecent(): Promise<void> {
+  /** Reloads just the recent-files list — narrower than `refresh()`, for after a file finishes opening, which can't have changed the folder scan or the pinned list. */
+  async refreshRecent(): Promise<void> {
     if (!isTauri()) return
     try {
       this.recentFiles = await listRecentFiles()
@@ -421,8 +400,7 @@ export class LibraryView {
   private applyRootFolder(rootFolder: string | null): void {
     this.rootFolder = rootFolder
     // Show just the folder's name; the full path is in the tooltip. With nothing chosen yet, this button is the thing to press.
-    const name = rootFolder?.split(/[/\\]/).filter(Boolean).pop() ?? rootFolder
-    this.rootFolderLabel.textContent = rootFolder ? (name ?? rootFolder) : 'Choose folder\u2026'
+    this.rootFolderLabel.textContent = rootFolder ? baseName(rootFolder) : 'Choose folder\u2026'
     this.chooseFolderBtn.title = rootFolder ? `${rootFolder}\nClick to choose a different folder` : 'Choose your scores folder'
     this.chooseFolderBtn.classList.toggle('primary', !rootFolder)
   }

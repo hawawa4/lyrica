@@ -8,7 +8,7 @@ export interface TabInfo {
 
 /**
  * Bottom tab bar, one tab per open file (keyed by file hash).
- * Purely presentational — owns no score/timeline state itself; `main.ts`
+ * Purely presentational — owns no score/timeline state itself; `PracticeView`
  * keeps per-tab state and swaps it in when `onSwitch` fires. Styling lives
  * in components.css (`.tab-bar`, `.tab-bar-item`); this class only toggles classes.
  */

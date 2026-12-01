@@ -1,4 +1,6 @@
-use mp_core::api::{self, ImportTimelineResponse, OpenFileRequest, OpenFileResponse, StaffSystem};
+use std::borrow::Cow;
+
+use mp_core::api::{self, ImportTimelineResponse, StaffSystem};
 use mp_core::audio::midi_events::{MidiStream, TempoMapEntry};
 use mp_core::library::{LibraryEntry, LibrarySettings, PinnedFile};
 use mp_core::markers::{Marker, MarkerKind, MarkerPosition};
@@ -7,6 +9,7 @@ use mp_core::pieces::Piece;
 use mp_core::rating::KnowledgeLevel;
 use mp_core::recent_files::RecentFile;
 use mp_core::timeline::Positions;
+use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
 use crate::audio_state::AudioState;
@@ -18,26 +21,35 @@ fn markers_base_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn open_file(bytes: Vec<u8>, original_filename: String) -> Result<OpenFileResponse, String> {
-    api::open_file(OpenFileRequest {
-        bytes,
-        original_filename,
-    })
-    .map_err(|e| e.to_string())
+/// The bytes of a command invoked with a bare `Uint8Array` as its payload
+/// (`invokeBytes` in `web/src/api-client.ts`). They arrive as the raw request
+/// body rather than a JSON number array, which for a PDF of tens of MB is
+/// seconds of serialising on both sides. If the webview fell back to Tauri's
+/// postMessage IPC, the same bytes arrive as a JSON array instead.
+fn payload_bytes<'a>(request: &'a Request<'_>) -> Result<Cow<'a, [u8]>, String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
+        InvokeBody::Json(value) => serde_json::from_value::<Vec<u8>>(value.clone())
+            .map(Cow::Owned)
+            .map_err(|e| format!("expected a binary payload: {e}")),
+    }
 }
 
-/// Returned as a raw binary IPC response (an `ArrayBuffer` on the JS side)
-/// rather than a JSON number array — a whole score is hundreds of KB.
+/// Raw bytes in, raw bytes out (an `ArrayBuffer` on the JS side) — a whole
+/// score is hundreds of KB.
 #[tauri::command]
-pub fn adapt_score_for_engine(bytes: Vec<u8>) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(api::adapt_score_for_engine(bytes))
+pub fn adapt_score_for_engine(request: Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let bytes = payload_bytes(&request)?.into_owned();
+    Ok(tauri::ipc::Response::new(api::adapt_score_for_engine(
+        bytes,
+    )))
 }
 
 /// Same raw binary transport as `adapt_score_for_engine`.
 #[tauri::command]
-pub fn widen_score_pages(bytes: Vec<u8>) -> tauri::ipc::Response {
-    tauri::ipc::Response::new(api::widen_score_pages(bytes))
+pub fn widen_score_pages(request: Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let bytes = payload_bytes(&request)?.into_owned();
+    Ok(tauri::ipc::Response::new(api::widen_score_pages(bytes)))
 }
 
 #[tauri::command]
@@ -55,8 +67,8 @@ pub fn import_timeline(
 }
 
 #[tauri::command]
-pub fn load_midi(audio: State<AudioState>, midi_bytes: Vec<u8>) -> Result<(), String> {
-    audio.load_midi(&midi_bytes)
+pub fn load_midi(audio: State<AudioState>, request: Request<'_>) -> Result<(), String> {
+    audio.load_midi(&payload_bytes(&request)?)
 }
 
 /// PDF mode: loads a calibration-derived tempo map for
@@ -177,8 +189,8 @@ pub fn delete_marker(
 }
 
 #[tauri::command]
-pub fn detect_pieces(bytes: Vec<u8>) -> Result<Vec<Piece>, String> {
-    api::detect_pieces(&bytes).map_err(|e| e.to_string())
+pub fn detect_pieces(request: Request<'_>) -> Result<Vec<Piece>, String> {
+    api::detect_pieces(&payload_bytes(&request)?).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -274,11 +286,11 @@ pub fn unpin_file(app: AppHandle, file_hash: String) -> Result<Vec<PinnedFile>, 
     api::unpin_file(&base_dir, &file_hash).map_err(|e| e.to_string())
 }
 
-/// PDF mode: stable content-hash key for a PDF's bytes, same blake3
-/// scheme `open_file` uses for `.mscz` (see `api::hash_bytes`'s docs).
+/// The stable content-hash key (blake3) every sidecar — markers, ratings,
+/// calibration, pins — is stored under, for any file kind.
 #[tauri::command]
-pub fn hash_bytes(bytes: Vec<u8>) -> String {
-    api::hash_bytes(&bytes)
+pub fn hash_bytes(request: Request<'_>) -> Result<String, String> {
+    Ok(api::hash_bytes(&payload_bytes(&request)?))
 }
 
 #[tauri::command]
@@ -323,6 +335,6 @@ pub fn pdf_tempo_map(points: Vec<CalibrationPoint>, numerator: u8) -> Vec<TempoM
 
 /// Optional CV barline-detection assist (see `api::detect_barlines`'s docs).
 #[tauri::command]
-pub fn detect_barlines(png_bytes: Vec<u8>) -> Result<Vec<StaffSystem>, String> {
-    api::detect_barlines(&png_bytes).map_err(|e| e.to_string())
+pub fn detect_barlines(request: Request<'_>) -> Result<Vec<StaffSystem>, String> {
+    api::detect_barlines(&payload_bytes(&request)?).map_err(|e| e.to_string())
 }
