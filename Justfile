@@ -55,9 +55,13 @@ fetch-cjk-font:
     unzip -j -o "$tmpdir/font.zip" "NotoSansJP-Regular.otf" -d "web/public/vendor/fonts"
     echo "saved to $dest"
 
-# Run the full Rust test suite (audio tests skip gracefully without a soundfont).
-test:
+# Run the full test suite: Rust (audio tests skip gracefully without a soundfont) and the frontend's unit tests.
+test: web-test
     cargo test --workspace
+
+# Typecheck + run the web/ frontend's unit tests (`web/tests/`).
+web-test:
+    cd web && npm test
 
 # Typecheck + build the web/ frontend.
 web-build:
@@ -117,7 +121,7 @@ preflight:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
-    (cd web && npm ci && npx tsc -b && npx vite build)
+    (cd web && npm ci && npx tsc -b && npm test && npx vite build)
     # The Dockerfile runs `npm ci && npm run build` on a current node:22 (host node may be too old for Astro).
     docker build -t lyrica-site:preflight site/
     docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7

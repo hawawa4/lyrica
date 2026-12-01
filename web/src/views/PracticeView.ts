@@ -1,4 +1,4 @@
-import { openScore, upgradeScore, scoreFormatOf, getMeasurePositions, getMidi, type OpenScoreResult, type ScoreFormat, type ScoreMetadata, type WebMscore, type Positions } from '../score-engine'
+import { openScore, upgradeScore, scoreFormatOf, getMeasurePositions, getMidi, type OpenScoreResult, type ScoreFormat, type ScoreMetadata, type WebMscore } from '../score-engine'
 import { loadPdf, renderPdfPage, canvasToPngBytes, type PdfDocument } from '../pdf-engine'
 import { PageView, ZOOM_STEP, MIN_ZOOM, MAX_ZOOM, PAGE_RENDERED_EVENT } from '../render/PageView'
 import { SelectionOverlay, type MeasureRange } from '../render/SelectionOverlay'
@@ -47,70 +47,37 @@ import { MarkerOverlay, type MarkerHost, type MarkerTool } from './MarkerOverlay
 import { PiecesIndex } from './PiecesIndex'
 import { RatingStars } from './RatingStars'
 import { TabBar, type TabInfo } from './TabBar'
-import type { CalibrationPoint, KnowledgeLevel, MidiStream, Piece, StaffRole, StaffSystem, Timeline, TimelineEvent } from '../types'
-import { loopRegionForElidRange } from '../loop-region'
+import type { CalibrationPoint, KnowledgeLevel, Piece, StaffSystem, TimelineEvent } from '../types'
 import { saveSession, type Session } from '../session'
 import { loadWideLayoutPref, saveWideLayoutPref, loadMetronomeVolume, saveMetronomeVolume, loadMeasureMarkersVisible, saveMeasureMarkersVisible } from '../prefs'
 import { initTheme, applyTheme, THEME_LABELS, THEME_ICONS, type Theme } from '../theme'
 import { icon } from '../icons'
 import { setPressed, isTextEntry } from '../dom'
 import { errorMessage, baseName, indexAtOrBefore } from '../util'
-
-/** stopped: head at rest, no audio engine activity. playing: Cursor is polling. paused: frozen mid-playback, resumable from exactly this position. */
-type TransportState = 'stopped' | 'playing' | 'paused'
-
-/** Which staves of a `.mscz` sound: both, or just the upper/lower one of each multi-staff part (a piano's right/left hand). */
-type StaffMode = 'both' | 'upper' | 'lower'
-
-const STAFF_MODES: { mode: StaffMode; label: string; title: string }[] = [
-  { mode: 'both', label: 'Both', title: 'Play both staves' },
-  { mode: 'upper', label: 'Upper', title: 'Play only the upper staff (right hand) — the lower one is silent' },
-  { mode: 'lower', label: 'Lower', title: 'Play only the lower staff (left hand) — the upper one is silent' },
-]
-
-/** The `set_enabled_tracks` mask for `mode`: `null` (everything) unless a staff is being muted. Single-staff parts always sound. */
-function enabledTracksFor(roles: StaffRole[], mode: StaffMode): boolean[] | null {
-  if (mode === 'both' || roles.length === 0) return null
-  return roles.map((role) => role === 'solo' || role === mode)
-}
-
-/** "Page display" mode: a single rendered page (today's default), or a two-page "book" spread (`BookPageView`). Both expose this exact shape — see `BookPageView`'s module docs for why that's the chosen integration point rather than threading a mode flag through every call site. */
-interface PageDisplay {
-  setScore(score: WebMscore, pageCount: number): Promise<void>
-  showPage(index: number): Promise<void>
-  next(): Promise<void>
-  prev(): Promise<void>
-  readonly page: number
-  readonly pages: number
-  getZoom(): number
-  setZoom(zoom: number): void
-  setZoomToWidth(availableWidthPx: number): void
-  setZoomToHeight(availableHeightPx: number): void
-  getPositions(): Positions | null
-  /** The concrete page-stage element currently showing `page`, or `null` — needed because book mode has two independent stages, only one of which holds any given page at a time. See `PageView.stageFor`'s docs. */
-  stageFor(page: number): HTMLElement | null
-}
-
-/** Shared shape of `SelectionOverlay` and `BookPageView`'s own onSelect/onSeek facade (see that file's docs). */
-interface SelectionSource {
-  onSelect(callback: (range: MeasureRange | null) => void): void
-  onSeek(callback: (elid: number, extend: boolean) => void): void
-  /** Highlights `range` without firing `onSelect` — `null` clears the highlight. */
-  setSelection(range: MeasureRange | null): void
-  destroy(): void
-  /**
-   * Re-pushes the given page's measure-box positions into whichever
-   * overlay(s) actually need them. For a plain `SelectionOverlay` this is
-   * exactly `setPage`; `BookPageView` ignores the arguments and instead
-   * re-derives each side's own correct page from its own `left`/`right`
-   * state, since its two sides are never on the same page as each other.
-   * Exists because `activateTab` needs to force this sync on every
-   * (re)activation (see its own comment for why `PageView`'s onPageChange
-   * callback alone isn't reliable there) without needing to branch on
-   * which display mode is active.
-   */
-  resync(allElements: Positions['elements'], page: number): void
-}
+import {
+  type TransportState,
+  type PageDisplay,
+  type SelectionSource,
+  type MsczTabState,
+  type PdfPane,
+  type PdfTabState,
+  type TabState,
+  PDF_DEFAULT_BPM,
+  PDF_DEFAULT_NUMERATOR,
+  untrackedKey,
+  isTracked,
+  measureTimes,
+} from './practice/tab-state'
+import {
+  type StaffMode,
+  enabledTracksFor,
+  loopRegionForElidRange,
+  loopRegionForPointRange,
+  eventForElidNearHead,
+  pieceStartMs,
+  pdfMeasureMs,
+  remapPointTime,
+} from './practice/timing'
 
 /** What `loadEngineScore` produces. */
 interface LoadedScore {
@@ -122,150 +89,11 @@ interface LoadedScore {
   loadedBytes: Uint8Array
 }
 
-/**
- * Everything that used to be a single set of global variables/objects,
- * bundled per open file (keyed by file hash) so switching tabs swaps state
- * wholesale instead of mutating shared globals. `pageView`/`selectionOverlay`
- * each own DOM-cached state (rendered SVG pages, measure selection boxes)
- * tied to a specific container element — one dedicated, hidden/shown
- * `pageContainerEl` per tab, rather than one shared instance repointed at a
- * new score, so switching back to an already-open tab never re-fetches
- * already-rendered pages (the "no re-fetch lag" requirement).
- *
- * Two kinds: `.mscz` tabs (real note data, full timeline/pieces) and
- * PDF tabs (no note data, just rendered pages + user-calibrated
- * tempo points for metronome-only playback). A discriminated union rather
- * than one shape with optional fields, since the two kinds share almost
- * nothing beyond "a tab with a title and a page area."
- */
-interface MsczTabState {
-  kind: 'mscz'
-  fileHash: string
-  /** Where the file was read from, for restoring the session — `null` when opened without a path (drag-drop in a browser). */
-  path: string | null
-  title: string
-  score: WebMscore
-  pageView: PageDisplay
-  selectionOverlay: SelectionSource
-  pageContainer: HTMLDivElement
-  timeline: Timeline | null
-  /** Cached `saveMidi()` output — re-exporting it on every tab activation costs seconds on a long multi-piece score. */
-  midiBytes: Uint8Array | null
-  /** Piece boundaries for a multi-piece file (see `PiecesIndex`), detected once at open. Empty/single-entry for an ordinary single-piece file. */
-  pieces: Piece[]
-  selection: MeasureRange | null
-  /** The measure shift+click extends a selection from: the last one clicked, or where the last drag started. */
-  anchorElid: number | null
-  /** Staff of each MIDI track, from the score — empty when unknown, which leaves the staff selector unavailable. */
-  staffRoles: StaffRole[]
-  /** Which staves sound — per tab, like speed. */
-  staffMode: StaffMode
-  /** Where the score's chord symbols sound in the MIDI — empty when it has none, which leaves the chord toggle unavailable. */
-  chordStreams: MidiStream[]
-  /** Whether chord symbols are played — per tab. The text is always drawn; this only gates the sound. */
-  playChords: boolean
-  speed: number
-  loopRegion: [number, number] | null
-  originalBytes: Uint8Array
-  /** What `originalBytes` is, to re-import it (the wide layout toggle reloads the score from scratch). */
-  format: ScoreFormat
-  /** Whether the score is laid out on a wide landscape page (many measures per line) instead of its own page — see `page_layout.rs`. Markers are page-position based, so each layout keeps its own set. */
-  wideLayout: boolean
-  transportState: TransportState
-  /** Where the playback-head marker currently sits, in the timeline's 1.0x-speed milliseconds — independent of whether audio is actually running. */
-  headMs: number
-  /** Whether this tab is currently showing a single page or a two-page "book" spread — toggled by the book-mode button, persisted per tab (not globally) since different open scores may suit different modes. */
-  bookMode: boolean
-  /** Scroll mode (all pages in one continuous strip) — vertical, or horizontal when `bookMode` is also on. */
-  scrollMode: boolean
-}
-
-/** One rendered PDF page's own container + measure overlay — `PdfTabState`'s `canvasContainer`/`calibrationOverlay`/`currentPage` fields are exactly this shape; book mode adds a second one (`rightPane`) rather than duplicating these three fields inline. */
-interface PdfPane {
-  canvasContainer: HTMLDivElement
-  calibrationOverlay: CalibrationOverlay
-  currentPage: number
-}
-
-interface PdfTabState {
-  kind: 'pdf'
-  fileHash: string
-  path: string | null
-  title: string
-  doc: PdfDocument
-  pageCount: number
-  currentPage: number
-  zoom: number
-  pageContainer: HTMLDivElement
-  canvasContainer: HTMLDivElement
-  calibrationOverlay: CalibrationOverlay
-  /** Book mode's second page-stage, alongside this tab's own primary `canvasContainer`/`calibrationOverlay`/`currentPage` (which always plays the "left" role) — `null` outside book mode. Both panes' `CalibrationOverlay`s are independently interactive (drag-select, double-click-seek) and are kept showing the same underlying `points` array; only the primary one owns persistence (`onChange` -> `saveCalibrationPoints`), since both views are always in sync on the same data, not independent copies. */
-  extraPanes: PdfPane[]
-  /** The page the primary pane shows — equals `currentPage` except in scroll mode, where `currentPage` is whichever page is most in view while the primary pane stays on page 0. */
-  primaryPage: number
-  /** Whether this tab is currently showing a single page or a two-page "book" spread — mirrors `MsczTabState.bookMode`. */
-  bookMode: boolean
-  /** Scroll mode: `extraPanes` holds every page after the first, rendered lazily as they near the viewport. */
-  scrollMode: boolean
-  /** width/height of each page, filled in when scroll mode is first entered (placeholders need it before a page renders). */
-  aspects: number[] | null
-  /** Scroll mode's zoom each page was last rendered at — a page is re-rendered when this differs from the current zoom. */
-  scrollRendered: Map<number, number>
-  scrollNear: NearViewportObserver | null
-  scrollTracker: CurrentPageTracker | null
-  points: CalibrationPoint[]
-  selectedRange: PointRange | null
-  /** The measure shift+click extends a selection from — see `MsczTabState.anchorElid`. */
-  anchorIndex: number | null
-  /** Beats per measure, set by the user (see `PdfTempo`). */
-  numerator: number
-  /** The tempo the user practises this PDF at; measure points are spaced `numerator * 60000 / bpm` ms apart. */
-  bpm: number
-  speed: number
-  loopRegion: [number, number] | null
-  transportState: TransportState
-  headMs: number
-}
-
-type TabState = MsczTabState | PdfTabState
-
-/** Until a PDF's saved tempo loads (or with no desktop backend): 100 BPM in 4 — a PDF has no tempo or time signature the app can read, so the user sets both. */
-const PDF_DEFAULT_NUMERATOR = 4
-const PDF_DEFAULT_BPM = 100
-
-/** One measure's length (ms) at the tab's tempo. */
-function pdfMeasureMs(tab: { bpm: number; numerator: number }): number {
-  return (tab.numerator * 60_000) / tab.bpm
-}
-
-/**
- * Maps a time on the old point spacing to the same spot on the new one, by
- * interpolating between the points (index i sits at `old[i]` / `fresh[i]`)
- * — so the head and a loop stay on the same measures across a tempo change.
- */
-function remapPointTime(ms: number, old: CalibrationPoint[], fresh: CalibrationPoint[]): number {
-  const n = Math.min(old.length, fresh.length)
-  if (n < 2) return ms
-  let i = 0
-  while (i < n - 2 && old[i + 1].time_ms <= ms) i++
-  const span = old[i + 1].time_ms - old[i].time_ms || 1
-  const t = (ms - old[i].time_ms) / span
-  return fresh[i].time_ms + t * (fresh[i + 1].time_ms - fresh[i].time_ms)
-}
-
-/**
- * The loop over a PDF selection: from the first selected measure's point to
- * the next point after the last one (or, for the final measure, one measure
- * past it at the spacing of the last two).
- */
-function loopRegionForPointRange(points: CalibrationPoint[], range: PointRange): [number, number] | null {
-  const startMs = points[range.startIndex]?.time_ms
-  if (startMs === undefined) return null
-  const last = points[points.length - 1].time_ms
-  const measureMs = points.length >= 2 ? last - points[points.length - 2].time_ms : 2000
-  const endMs = points[range.endIndex + 1]?.time_ms ?? last + measureMs
-  return [startMs, endMs]
-}
+const STAFF_MODES: { mode: StaffMode; label: string; title: string }[] = [
+  { mode: 'both', label: 'Both', title: 'Play both staves' },
+  { mode: 'upper', label: 'Upper', title: 'Play only the upper staff (right hand) — the lower one is silent' },
+  { mode: 'lower', label: 'Lower', title: 'Play only the lower staff (left hand) — the upper one is silent' },
+]
 
 /** Status-chip text for a selection of 0-based measures `first`..`last`, numbered from 1 like the printed score. */
 function measureRangeText(first: number, last: number): string {
@@ -277,16 +105,6 @@ const LOOP_STATUS = 'Looping the selection'
 function measureCountText(tab: PdfTabState): string {
   return `${tab.points.length} measure(s) detected.`
 }
-
-/**
- * A tab whose file couldn't be hashed (no desktop backend, or hashing
- * failed) is keyed by a made-up id instead — enough to tell tabs apart, but
- * nothing (markers, rating, pin, measures) can be stored under it.
- */
-const UNTRACKED_PREFIX = 'untracked-'
-let untrackedCount = 0
-const untrackedKey = (): string => `${UNTRACKED_PREFIX}${++untrackedCount}`
-const isTracked = (tab: { fileHash: string }): boolean => !tab.fileHash.startsWith(UNTRACKED_PREFIX)
 
 const PDF_BASE_WIDTH = 700
 const PDF_ZOOM_STEP = 0.25
@@ -965,14 +783,9 @@ export class PracticeView {
     return this.tabs.size > 0
   }
 
-  /** Start time of each measure the head can sit on: the timeline's (unrolled) events, or a PDF's measure points. */
-  private measureTimes(tab: TabState): number[] {
-    return tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.calibrationOverlay.getPoints().map((p) => p.time_ms)
-  }
-
   /** Where `tab`'s head is, in `SessionTab.position` terms. */
   private sessionPosition(tab: TabState): number {
-    return Math.max(0, indexAtOrBefore(this.measureTimes(tab), tab.headMs))
+    return Math.max(0, indexAtOrBefore(measureTimes(tab), tab.headMs))
   }
 
   /** Writes the open files and their head positions to storage — a no-op while a restore is still opening them, which would otherwise save a partial list. */
@@ -998,7 +811,7 @@ export class PracticeView {
         await this.openPath(saved.path)
         const tab = Array.from(this.tabs.values()).find((t) => t.path === saved.path)
         if (!tab) continue
-        const ms = this.measureTimes(tab)[saved.position]
+        const ms = measureTimes(tab)[saved.position]
         if (ms !== undefined && this.activeHash === tab.fileHash) await this.seekActive(tab, ms)
         else if (ms !== undefined) tab.headMs = ms
       }
@@ -1188,7 +1001,7 @@ export class PracticeView {
     const active = this.activeTab()
     if (!active) return
     if (active.kind === 'mscz') {
-      const event = active.timeline && this.eventForElidNearHead(active.timeline, measureIndex, active.headMs)
+      const event = active.timeline && eventForElidNearHead(active.timeline, measureIndex, active.headMs)
       if (event) void this.seekActive(active, event.time_ms)
       else if (!active.timeline) {
         // No timeline (no desktop backend): no head to move, but the page can still turn.
@@ -1779,7 +1592,7 @@ export class PracticeView {
         return
       }
       tabState.anchorElid = elid
-      const event = tabState.timeline && this.eventForElidNearHead(tabState.timeline, elid, tabState.headMs)
+      const event = tabState.timeline && eventForElidNearHead(tabState.timeline, elid, tabState.headMs)
       if (event) void this.seekActive(tabState, event.time_ms)
     })
 
@@ -2347,7 +2160,7 @@ export class PracticeView {
   /** Moves the always-visible head marker to `headMs` for the active `.mscz` tab, by finding the timeline event whose window contains it (same "last event at or before this time" rule Cursor's own poll lookup uses) — also flips to that event's page if needed, since the marker only makes sense on the currently-displayed page. */
   private updateMsczHeadMarker(tab: MsczTabState): void {
     const events = tab.timeline?.events ?? []
-    const event = events[indexAtOrBefore(this.measureTimes(tab), tab.headMs)]
+    const event = events[indexAtOrBefore(measureTimes(tab), tab.headMs)]
     if (!event) return
     if (!tab.pageView.stageFor(event.page)) void tab.pageView.showPage(event.page)
     if (this.activeHash !== tab.fileHash) return
@@ -2358,7 +2171,7 @@ export class PracticeView {
 
   /** Same idea as updateMsczHeadMarker, but over calibration points — nearest point at or before `headMs`. `turnPage: false` only places it if its page is showing. */
   private updatePdfHeadMarker(tab: PdfTabState, turnPage = true): void {
-    const point = tab.calibrationOverlay.getPoints()[indexAtOrBefore(this.measureTimes(tab), tab.headMs)]
+    const point = tab.calibrationOverlay.getPoints()[indexAtOrBefore(measureTimes(tab), tab.headMs)]
     if (!point) return
     if (turnPage && !this.pdfPaneFor(tab, point.page)) void this.showPdfPage(tab, point.page)
     if (this.activeHash !== tab.fileHash) return
@@ -2396,39 +2209,6 @@ export class PracticeView {
     }
     if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = ''
     await this.setLoop(tab, null)
-  }
-
-  /**
-   * Start time of the piece playing at `positionMs` (the latest piece
-   * boundary at or before the measure playing then, matched in the same
-   * unrolled pass, so a repeat inside the piece doesn't confuse it). A
-   * single-piece file has its only boundary at measure 0, i.e. time 0.
-   */
-  private pieceStartMs(tab: MsczTabState, positionMs: number): number {
-    const events = tab.timeline?.events ?? []
-    const current = indexAtOrBefore(this.measureTimes(tab), positionMs)
-    if (current < 0) return 0
-    const elid = events[current].source_elid
-    const pieceStartElid = tab.pieces.reduce((best, p) => (p.start_measure_index <= elid ? Math.max(best, p.start_measure_index) : best), 0)
-    for (let i = current; i >= 0; i--) {
-      if (events[i].source_elid === pieceStartElid) return events[i].time_ms
-    }
-    return 0
-  }
-
-  /**
-   * A printed measure can play several times (repeats, D.S./D.C.); clicking
-   * it seeks to the pass nearest the current head rather than always the
-   * first one, so clicking inside a repeated section you're already in
-   * doesn't jump back a whole pass.
-   */
-  private eventForElidNearHead(timeline: Timeline, elid: number, headMs: number): TimelineEvent | null {
-    let best: TimelineEvent | null = null
-    for (const e of timeline.events) {
-      if (e.source_elid !== elid) continue
-      if (!best || Math.abs(e.time_ms - headMs) < Math.abs(best.time_ms - headMs)) best = e
-    }
-    return best
   }
 
   private async playActive(): Promise<void> {
@@ -2498,7 +2278,7 @@ export class PracticeView {
     // armed across Stop, see setLoop), else to the start of the
     // piece being played — never all the way back to the top of a
     // multi-piece file.
-    active.headMs = active.loopRegion?.[0] ?? (active.kind === 'mscz' ? this.pieceStartMs(active, positionMs) : 0)
+    active.headMs = active.loopRegion?.[0] ?? (active.kind === 'mscz' ? pieceStartMs(active.timeline?.events ?? [], active.pieces, positionMs) : 0)
     this.updateHeadMarker(active)
     this.renderTransportButtons('stopped', true)
     this.persistSession()
