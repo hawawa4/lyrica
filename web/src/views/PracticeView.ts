@@ -4,8 +4,7 @@ import { PageView, ZOOM_STEP, MIN_ZOOM, MAX_ZOOM, PAGE_RENDERED_EVENT } from '..
 import { SelectionOverlay, type MeasureRange } from '../render/SelectionOverlay'
 import { BookPageView } from '../render/BookPageView'
 import { ScrollPageView } from '../render/ScrollPageView'
-import { NearViewportObserver, CurrentPageTracker, preserveScrollRatio } from '../render/scroll-utils'
-import { CalibrationOverlay, type PointRange } from './CalibrationOverlay'
+import type { PointRange } from './CalibrationOverlay'
 import { Cursor } from '../render/Cursor'
 import { PlaybackHeadMarker } from '../render/PlaybackHeadMarker'
 import {
@@ -59,7 +58,6 @@ import {
   type PageDisplay,
   type SelectionSource,
   type MsczTabState,
-  type PdfPane,
   type PdfTabState,
   type TabState,
   PDF_DEFAULT_BPM,
@@ -67,7 +65,9 @@ import {
   untrackedKey,
   isTracked,
   measureTimes,
+  displayMode,
 } from './practice/tab-state'
+import { PdfPageDisplay, PDF_BASE_WIDTH, PDF_MAX_ZOOM, PDF_MIN_ZOOM, PDF_ZOOM_STEP } from './practice/PdfPageDisplay'
 import {
   type StaffMode,
   enabledTracksFor,
@@ -103,13 +103,9 @@ function measureRangeText(first: number, last: number): string {
 const LOOP_STATUS = 'Looping the selection'
 
 function measureCountText(tab: PdfTabState): string {
-  return `${tab.points.length} measure(s) detected.`
+  return `${tab.pageView.points.length} measure(s) detected.`
 }
 
-const PDF_BASE_WIDTH = 700
-const PDF_ZOOM_STEP = 0.25
-const PDF_MIN_ZOOM = 0.5
-const PDF_MAX_ZOOM = 3
 
 /**
  * The practice screen: toolbar/sidebar/tab-bar/page-area for opened files.
@@ -483,15 +479,11 @@ export class PracticeView {
     this.pdfCursor = new Cursor<CalibrationPoint>((_point, itemIndex) => {
       const active = this.activeTab()
       if (!active || active.kind !== 'pdf') return
-      const points = active.calibrationOverlay.getPoints()
-      const target = points[itemIndex]
+      const target = active.pageView.points[itemIndex]
       if (!target) return
-      if (!this.pdfPaneFor(active, target.page)) {
-        void this.showPdfPage(active, target.page)
-      }
-      this.setPdfPlayingIndex(active, target.page, itemIndex)
-      const pane = this.pdfPaneFor(active, target.page)
-      if (pane) pane.canvasContainer.appendChild(this.headMarker.el)
+      if (!active.pageView.stageFor(target.page)) void active.pageView.showPage(target.page)
+      active.pageView.setPlayingIndex(target.page, itemIndex)
+      active.pageView.stageFor(target.page)?.appendChild(this.headMarker.el)
       // target.x/y are already a 0-1 fraction of the page (see
       // CalibrationOverlay's module docs) — no canvas-size division needed.
       this.headMarker.setPosition(target.x * 100, target.y * 100)
@@ -507,8 +499,13 @@ export class PracticeView {
     this.textToolBtn.addEventListener('click', () => this.toggleMarkerTool('text'))
     this.fingeringToolBtn.addEventListener('click', () => this.toggleMarkerTool('fingering'))
     // Any stage of the active tab switching page (navigation, book-mode
-    // spread, zoom re-render of a PDF) needs that page's markers drawn.
-    this.pageContainerEl.addEventListener(PAGE_RENDERED_EVENT, () => this.markerOverlay.refresh())
+    // spread, zoom re-render of a PDF) needs that page's markers drawn, and
+    // the head marker on it only if the head is on that page.
+    this.pageContainerEl.addEventListener(PAGE_RENDERED_EVENT, () => {
+      this.markerOverlay.refresh()
+      const active = this.activeTab()
+      if (active) this.updateHeadMarker(active, false)
+    })
 
     const piecesIndexEl = this.root.querySelector<HTMLDivElement>('#pieces-index')!
     this.piecesIndex = new PiecesIndex(piecesIndexEl)
@@ -575,11 +572,10 @@ export class PracticeView {
     this.rescanMeasuresBtn.addEventListener('click', async () => {
       const active = this.activeTab()
       if (!active || active.kind !== 'pdf') return
-      const count = active.calibrationOverlay.getPoints().length
+      const count = active.pageView.points.length
       if (count > 0 && !window.confirm(`Clear and rescan all ${count} marked measure(s) for this file? This can't be undone.`)) return
       await this.stopActive() // the measures it's playing are about to go
-      active.calibrationOverlay.clearAllPoints()
-      this.syncRightPanePoints(active)
+      active.pageView.measures.clearAllPoints()
       this.rescanMeasuresBtn.disabled = true
       try {
         await this.scanMeasures(active)
@@ -592,7 +588,7 @@ export class PracticeView {
       const percent = parseFloat(this.zoomIndicatorEl.value.replace('%', '').trim())
       const active = this.activeTab()
       if (Number.isFinite(percent) && percent > 0) this.setActiveTabZoom(percent / 100)
-      else if (active) this.setZoomIndicator(active.kind === 'mscz' ? active.pageView.getZoom() : active.zoom)
+      else if (active) this.setZoomIndicator(active.pageView.getZoom())
     }
     this.zoomIndicatorEl.addEventListener('focus', () => this.zoomIndicatorEl.select())
     this.zoomIndicatorEl.addEventListener('keydown', (e) => {
@@ -602,19 +598,25 @@ export class PracticeView {
         this.zoomIndicatorEl.blur()
       } else if (e.key === 'Escape') {
         const active = this.activeTab()
-        if (active) this.setZoomIndicator(active.kind === 'mscz' ? active.pageView.getZoom() : active.zoom)
+        if (active) this.setZoomIndicator(active.pageView.getZoom())
         this.zoomIndicatorEl.blur()
       }
     })
     this.zoomIndicatorEl.addEventListener('blur', commitTypedZoom)
 
-    this.zoomOutBtn.addEventListener('click', () => this.zoomActiveTab(-ZOOM_STEP))
-    this.zoomInBtn.addEventListener('click', () => this.zoomActiveTab(ZOOM_STEP))
+    this.zoomOutBtn.addEventListener('click', () => this.zoomActiveTab(-1))
+    this.zoomInBtn.addEventListener('click', () => this.zoomActiveTab(1))
     this.fitWidthBtn.addEventListener('click', () => this.fitActiveTabToWidth())
     this.fitHeightBtn.addEventListener('click', () => this.fitActiveTabToHeight())
-    this.zoomResetBtn.addEventListener('click', () => this.resetActiveTabZoom())
-    this.bookModeBtn.addEventListener('click', () => void this.setDisplayModeForActiveTab({ book: !this.activeTab()?.bookMode }))
-    this.scrollModeBtn.addEventListener('click', () => void this.setDisplayModeForActiveTab({ scroll: !this.activeTab()?.scrollMode }))
+    this.zoomResetBtn.addEventListener('click', () => this.setActiveTabZoom(1))
+    this.bookModeBtn.addEventListener('click', () => {
+      const active = this.activeTab()
+      if (active) void this.setDisplayModeForActiveTab({ book: !displayMode(active).book })
+    })
+    this.scrollModeBtn.addEventListener('click', () => {
+      const active = this.activeTab()
+      if (active) void this.setDisplayModeForActiveTab({ scroll: !displayMode(active).scroll })
+    })
     this.wideLayoutBtn.addEventListener('click', () => {
       const active = this.activeTab()
       if (active?.kind === 'mscz') void this.setWideLayoutForActiveTab(!active.wideLayout)
@@ -626,7 +628,7 @@ export class PracticeView {
       (e) => {
         if (!e.ctrlKey && !e.metaKey) return
         e.preventDefault()
-        this.zoomActiveTab(e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)
+        this.zoomActiveTab(e.deltaY < 0 ? 1 : -1)
       },
       { passive: false },
     )
@@ -866,24 +868,9 @@ export class PracticeView {
     return { width: parseFloat(viewBox[2]) || 1, height: parseFloat(viewBox[3]) || 1 }
   }
 
-  /** Every pane currently mounted for `tab`: the primary one, then `extraPanes` (book mode's right page, or scroll mode's remaining pages). */
-  private pdfPanes(tab: PdfTabState): PdfPane[] {
-    return [{ canvasContainer: tab.canvasContainer, calibrationOverlay: tab.calibrationOverlay, currentPage: tab.primaryPage }, ...tab.extraPanes]
-  }
-
-  /** The pane showing `page`, if any — mirrors `.mscz`'s `PageDisplay.stageFor`; panes are never on the same page as each other. */
-  private pdfPaneFor(tab: PdfTabState, page: number): PdfPane | null {
-    return this.pdfPanes(tab).find((p) => p.currentPage === page) ?? null
-  }
-
-  /** Sets the "currently playing" highlight on whichever pane holds `page`, clearing it on every other pane — a point only ever plays on one page at a time. */
-  private setPdfPlayingIndex(tab: PdfTabState, page: number, itemIndex: number | null): void {
-    for (const pane of this.pdfPanes(tab)) pane.calibrationOverlay.setPlayingIndex(pane.currentPage === page ? itemIndex : null)
-  }
-
   /** Scroll mode only: brings `el` (the playback cursor/head marker) into view if it has drifted out of the visible part of the page area. */
   private revealIfOffscreen(tab: TabState, el: HTMLElement): void {
-    if (!tab.scrollMode) return
+    if (!displayMode(tab).scroll) return
     const area = this.pageContainerEl.getBoundingClientRect()
     const r = el.getBoundingClientRect()
     const m = 60
@@ -921,8 +908,8 @@ export class PracticeView {
   /** The PDF twin of `applyMsczSelection`, which also highlights `range` on every pane (the one it was made on included — harmless). */
   private applyPdfSelection(tab: PdfTabState, range: PointRange | null): void {
     tab.selectedRange = range
-    for (const pane of this.pdfPanes(tab)) pane.calibrationOverlay.setSelection(range)
-    const region = range && loopRegionForPointRange(tab.calibrationOverlay.getPoints(), range)
+    tab.pageView.setSelection(range)
+    const region = range && loopRegionForPointRange(tab.pageView.points, range)
     void this.setLoop(tab, region)
     if (region) void this.seekActive(tab, region[0])
     if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = range ? measureRangeText(range.startIndex, range.endIndex) : ''
@@ -1010,7 +997,7 @@ export class PracticeView {
       }
       return
     }
-    const point = active.calibrationOverlay.getPoints().find((p) => p.measure === measureIndex)
+    const point = active.pageView.points.find((p) => p.measure === measureIndex)
     if (point) void this.seekActive(active, point.time_ms)
   }
 
@@ -1059,10 +1046,7 @@ export class PracticeView {
     this.pageContainerEl.appendChild(tab.pageContainer)
     this.emptyStateEl.style.display = 'none'
     // A remounted scroll-mode strip starts at scrollTop 0 — return to the page the user was on.
-    if (tab.scrollMode) {
-      if (tab.kind === 'pdf') void this.showPdfScrollPage(tab, tab.currentPage)
-      else void tab.pageView.showPage(tab.pageView.page)
-    }
+    if (tab.kind === 'mscz' && tab.scrollMode) void tab.pageView.showPage(tab.pageView.page)
 
     this.titleEl.textContent = tab.title
     this.titleEl.title = tab.title
@@ -1074,8 +1058,7 @@ export class PracticeView {
     if (tab.kind === 'pdf') this.showPdfTempo(tab)
     this.transportEl.style.display = 'flex'
     this.zoomGroupEl.style.display = 'flex'
-    setPressed(this.bookModeBtn, tab.bookMode)
-    setPressed(this.scrollModeBtn, tab.scrollMode)
+    setPressed(this.scrollModeBtn, displayMode(tab).scroll)
     this.updateBookModeAvailability(tab)
     // Re-flowing the page is a .mscz thing (a PDF's pages are fixed), and needs the desktop shell's Rust side.
     this.wideLayoutBtn.hidden = tab.kind !== 'mscz' || !isTauri()
@@ -1105,15 +1088,10 @@ export class PracticeView {
       const positions = tab.pageView.getPositions()
       if (positions) tab.selectionOverlay.resync(positions.elements, tab.pageView.page)
 
-      this.navEl.style.display = tab.pageView.pages > 1 ? 'flex' : 'none'
-      this.pageIndicatorEl.textContent = `Page ${tab.pageView.page + 1} / ${tab.pageView.pages}`
-      this.prevBtn.disabled = tab.pageView.page <= 0
-      this.nextBtn.disabled = tab.pageView.page >= tab.pageView.pages - 1
+      this.showPageIndicator(tab.pageView.page, tab.pageView.pages, false)
       this.selectionStatusEl.textContent = tab.selection ? measureRangeText(tab.selection.startElid, tab.selection.endElid) : ''
       this.loopStatusEl.textContent = tab.loopRegion ? LOOP_STATUS : ''
-      this.setZoomIndicator(tab.pageView.getZoom())
-      this.zoomOutBtn.disabled = tab.pageView.getZoom() <= MIN_ZOOM
-      this.zoomInBtn.disabled = tab.pageView.getZoom() >= MAX_ZOOM
+      this.showZoom(tab)
 
       this.msczCursor.setItems(tab.timeline?.events ?? null)
       this.pdfCursor.setItems(null)
@@ -1132,39 +1110,27 @@ export class PracticeView {
         await setMetronomeEnabled(this.metronomeOn)
         await this.applyStaffMode(tab)
         await this.applyChordPlayback(tab)
-        this.updateMsczHeadMarker(tab)
+        this.updateHeadMarker(tab)
       }
       this.updateStaffControls(tab)
       this.updateChordControls(tab)
     } else {
-      tab.canvasContainer.appendChild(this.headMarker.el)
       tab.transportState = 'stopped'
       this.selectionStatusEl.textContent = tab.selectedRange ? measureRangeText(tab.selectedRange.startIndex, tab.selectedRange.endIndex) : ''
       this.loopStatusEl.textContent = tab.loopRegion ? LOOP_STATUS : ''
       this.calibrationStatusEl.textContent = measureCountText(tab)
-      this.setZoomIndicator(tab.zoom)
-      this.zoomOutBtn.disabled = tab.zoom <= PDF_MIN_ZOOM
-      this.zoomInBtn.disabled = tab.zoom >= PDF_MAX_ZOOM
+      this.showZoom(tab)
 
       this.msczCursor.setItems(null)
-      this.pdfCursor.setItems(tab.calibrationOverlay.getPoints())
+      this.pdfCursor.setItems(tab.pageView.points)
       this.setPieces(null) // pieces index is .mscz-only — no raw XML to detect boundaries from in a PDF
 
-      this.navEl.style.display = tab.pageCount > 1 ? 'flex' : 'none'
-      this.pageIndicatorEl.textContent = `Page ${tab.currentPage + 1} / ${tab.pageCount}`
-      this.prevBtn.disabled = tab.currentPage <= 0
-      this.nextBtn.disabled = tab.currentPage >= tab.pageCount - 1
-      // Re-render on every reactivation rather than trusting the previously
-      // mounted canvas: pdf.js's PDFPageProxy caches per-page render state
-      // internally, and a concurrent render from autoScanBarlines (which runs
-      // in the background across every page right after a PDF is opened) can
-      // land mid-flight while this tab is inactive, leaving the visible canvas
-      // blank on the next switch-back. Cheap enough to always redo — a single
-      // page re-render, not the whole document.
-      await this.showPdfPage(tab, tab.currentPage)
-      this.updatePdfHeadMarker(tab)
+      this.showPageIndicator(tab.pageView.page, tab.pageView.pages, tab.pageView.bookMode && !tab.pageView.scrollMode)
+      // Always re-rendered on reactivation (see `PdfPageDisplay.showPage`) — and a remounted scroll strip must scroll back to its page.
+      await tab.pageView.showPage(tab.pageView.page)
+      this.updateHeadMarker(tab)
 
-      const hasAudio = tab.points.length >= 2
+      const hasAudio = tab.pageView.points.length >= 2
       this.renderTransportButtons(tab.transportState, hasAudio)
       for (const btn of Object.values(this.speedButtons)) btn.disabled = !hasAudio
       this.metronomeBtn.disabled = !hasAudio
@@ -1184,8 +1150,9 @@ export class PracticeView {
 
   /** Derives and loads the tempo map for a PDF tab's current calibration points, for metronome-only playback. */
   private async loadPdfTabTempoMap(tab: PdfTabState): Promise<void> {
-    const durationMs = Math.max(...tab.points.map((p) => p.time_ms)) + pdfMeasureMs(tab)
-    await loadPdfTempoMap(tab.points, tab.numerator, durationMs)
+    const points = tab.pageView.points
+    const durationMs = Math.max(...points.map((p) => p.time_ms)) + pdfMeasureMs(tab)
+    await loadPdfTempoMap(points, tab.numerator, durationMs)
   }
 
   private showPdfTempo(tab: PdfTabState): void {
@@ -1210,12 +1177,11 @@ export class PracticeView {
     }
     if (this.activeHash === tab.fileHash && tab.transportState !== 'stopped') await this.stopActive()
 
-    const before = tab.calibrationOverlay.getPoints()
+    const before = tab.pageView.points
     tab.bpm = clean.bpm
     tab.numerator = clean.numerator
-    tab.calibrationOverlay.retime(pdfMeasureMs(tab))
-    this.syncRightPanePoints(tab)
-    const after = tab.calibrationOverlay.getPoints()
+    tab.pageView.measures.retime(pdfMeasureMs(tab))
+    const after = tab.pageView.points
     tab.headMs = remapPointTime(tab.headMs, before, after)
     if (tab.loopRegion) {
       const [start, end] = tab.loopRegion
@@ -1230,7 +1196,7 @@ export class PracticeView {
     }
     if (this.activeHash !== tab.fileHash) return
     this.pdfCursor.setItems(after)
-    this.updatePdfHeadMarker(tab)
+    this.updateHeadMarker(tab)
     if (after.length >= 2) {
       await this.loadPdfTabTempoMap(tab)
       await setLoopRegion(tab.loopRegion)
@@ -1308,35 +1274,34 @@ export class PracticeView {
     this.zoomIndicatorEl.value = `${Math.round(zoom * 100)}%`
   }
 
+  /** Syncs the zoom field and the +/- buttons to `tab`'s zoom. */
+  private showZoom(tab: TabState): void {
+    const zoom = tab.pageView.getZoom()
+    const [min, max] = tab.kind === 'mscz' ? [MIN_ZOOM, MAX_ZOOM] : [PDF_MIN_ZOOM, PDF_MAX_ZOOM]
+    this.setZoomIndicator(zoom)
+    this.zoomOutBtn.disabled = zoom <= min
+    this.zoomInBtn.disabled = zoom >= max
+  }
+
+  /** "Page 3 / 18" (or "Pages 3-4 / 18" for a two-page `spread`) and the prev/next buttons' state. */
+  private showPageIndicator(page: number, pages: number, spread: boolean): void {
+    this.navEl.style.display = pages > 1 ? 'flex' : 'none'
+    this.pageIndicatorEl.textContent = spread ? `Pages ${page + 1}-${Math.min(page + 2, pages)} / ${pages}` : `Page ${page + 1} / ${pages}`
+    this.prevBtn.disabled = page <= 0
+    this.nextBtn.disabled = page >= pages - (spread ? 2 : 1)
+  }
+
   /** Applies a typed zoom (1.0 = 100%) to the active tab, clamped to that kind's range; the field is re-synced to whatever was actually applied. */
   private setActiveTabZoom(zoom: number): void {
-    const active = this.activeTab()
-    if (!active) return
-    if (active.kind === 'mscz') {
-      active.pageView.setZoom(zoom)
-    } else {
-      this.setPdfZoom(active, zoom)
-    }
+    this.activeTab()?.pageView.setZoom(zoom)
   }
 
-  private setPdfZoom(tab: PdfTabState, zoom: number): void {
-    tab.zoom = Math.min(PDF_MAX_ZOOM, Math.max(PDF_MIN_ZOOM, zoom))
-    this.setZoomIndicator(tab.zoom)
-    this.zoomOutBtn.disabled = tab.zoom <= PDF_MIN_ZOOM
-    this.zoomInBtn.disabled = tab.zoom >= PDF_MAX_ZOOM
-    if (tab.scrollMode) this.relayoutPdfScroll(tab)
-    else void this.showPdfPage(tab, tab.currentPage)
-  }
-
-  /** Zooms the active tab (either kind) by `delta` (positive = in, negative = out) — shared by the +/- buttons and ctrl+wheel. */
-  private zoomActiveTab(delta: number): void {
+  /** Zooms the active tab one step in (`direction` 1) or out (-1) — shared by the +/- buttons and ctrl+wheel. */
+  private zoomActiveTab(direction: 1 | -1): void {
     const active = this.activeTab()
     if (!active) return
-    if (active.kind === 'mscz') {
-      active.pageView.setZoom(active.pageView.getZoom() + delta)
-    } else {
-      this.setPdfZoom(active, active.zoom + delta * (PDF_ZOOM_STEP / ZOOM_STEP))
-    }
+    const step = active.kind === 'mscz' ? ZOOM_STEP : PDF_ZOOM_STEP
+    active.pageView.setZoom(active.pageView.getZoom() + direction * step)
   }
 
   /** `.page-area`'s content box, minus its own padding — the space a fit-to-width/height zoom should fill. */
@@ -1350,54 +1315,12 @@ export class PracticeView {
     }
   }
 
-  /**
-   * PDF zoom isn't a pure CSS scale (unlike .mscz's SVG) — every zoom change
-   * re-renders the canvas at a new resolution via showPdfPage, so there's no
-   * live viewBox to read a native aspect ratio from the way PageView does.
-   * Backs it out instead from the *currently mounted* canvas's own pixel size
-   * together with the zoom it was rendered at (canvas.width/height already
-   * bakes in devicePixelRatio too, which cancels out of the ratio).
-   */
-  private pdfNativeAspectRatio(tab: PdfTabState): number | null {
-    const canvas = tab.canvasContainer.querySelector('canvas')
-    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return tab.aspects?.[0] ?? null
-    return canvas.width / canvas.height
-  }
-
   private fitActiveTabToWidth(): void {
-    const active = this.activeTab()
-    if (!active) return
-    const { width } = this.pageAreaAvailableSize()
-    if (active.kind === 'mscz') {
-      active.pageView.setZoomToWidth(width)
-    } else {
-      // Book mode shows two pages side by side, so each gets half the
-      // available width — same halving BookPageView.setZoomToWidth does
-      // for .mscz's own book mode.
-      const availableWidth = active.bookMode ? width / 2 : width // scroll+book (horizontal strip) also shows ~two pages across
-      this.setPdfZoom(active, availableWidth / PDF_BASE_WIDTH)
-    }
+    this.activeTab()?.pageView.setZoomToWidth(this.pageAreaAvailableSize().width)
   }
 
   private fitActiveTabToHeight(): void {
-    const active = this.activeTab()
-    if (!active) return
-    const { height } = this.pageAreaAvailableSize()
-    if (active.kind === 'mscz') {
-      active.pageView.setZoomToHeight(height)
-    } else {
-      const aspect = this.pdfNativeAspectRatio(active)
-      if (!aspect) return
-      const renderedHeightAtZoom1 = PDF_BASE_WIDTH / aspect
-      this.setPdfZoom(active, height / renderedHeightAtZoom1)
-    }
-  }
-
-  private resetActiveTabZoom(): void {
-    const active = this.activeTab()
-    if (!active) return
-    if (active.kind === 'mscz') active.pageView.setZoom(1)
-    else this.setPdfZoom(active, 1)
+    this.activeTab()?.pageView.setZoomToHeight(this.pageAreaAvailableSize().height)
   }
 
   private async switchToTab(fileHash: string): Promise<void> {
@@ -1416,8 +1339,7 @@ export class PracticeView {
       tab.selectionOverlay.destroy()
       tab.score.destroy()
     } else {
-      tab.calibrationOverlay.destroy()
-      this.teardownPdfExtras(tab)
+      tab.pageView.destroy()
     }
     this.tabs.delete(fileHash)
 
@@ -1538,17 +1460,12 @@ export class PracticeView {
       shownPage = page
       if (this.activeHash !== tabState.fileHash) return
       if (turned && !scrollMode) this.scrollPageAreaToStart()
-      this.pageIndicatorEl.textContent = `Page ${page + 1} / ${pages}`
-      this.prevBtn.disabled = page <= 0
-      this.nextBtn.disabled = page >= pages - 1
+      this.showPageIndicator(page, pages, false)
       this.selectionStatusEl.textContent = ''
     }
-    const onZoomChange = (zoom: number): void => {
+    const onZoomChange = (): void => {
       const tabState = getTabState()
-      if (this.activeHash !== tabState.fileHash) return
-      this.setZoomIndicator(zoom)
-      this.zoomOutBtn.disabled = zoom <= MIN_ZOOM
-      this.zoomInBtn.disabled = zoom >= MAX_ZOOM
+      if (this.activeHash === tabState.fileHash) this.showZoom(tabState)
     }
 
     let pageView: PageDisplay
@@ -1798,29 +1715,6 @@ export class PracticeView {
     this.onFileOpenedCallback?.()
   }
 
-  /** Builds one PDF page-stage div (shrink-wraps to the canvas it'll later contain, plus the theme raster-overlay) — shared by the primary pane and, in book mode, the second `rightPane`. The caller still constructs the `CalibrationOverlay` itself, since that needs to happen after this container is placed in its final spot in the DOM. */
-  private createPdfCanvasContainer(): HTMLDivElement {
-    const canvasContainer = document.createElement('div')
-    // Shrink-wraps exactly to the canvas's own CSS size (a plain block <div>
-    // would otherwise stretch to its parent's full width, leaving blank space
-    // to the right of the canvas whenever the zoomed canvas is narrower than
-    // the available page width) — CalibrationOverlay positions its dots as
-    // percentages of `canvasContainer`'s own box (`stage`'s `inset: 0`
-    // children), so that box must exactly match the canvas's box or every
-    // dot's position silently drifts off-target.
-    canvasContainer.style.position = 'relative'
-    canvasContainer.style.display = 'inline-block'
-    canvasContainer.className = 'page-stage'
-    // Theme tint/texture for the PDF canvas (see theme.css's .raster-overlay
-    // comment) — a real element kept immediately after the <canvas> so it
-    // paints above the page but below CalibrationOverlay's dots/drag-rect/form
-    // layers, appended next.
-    const rasterOverlay = document.createElement('div')
-    rasterOverlay.className = 'raster-overlay'
-    canvasContainer.appendChild(rasterOverlay)
-    return canvasContainer
-  }
-
   private async openPdfBytes(bytes: Uint8Array, filename: string, path: string | null): Promise<void> {
     this.setLoadingStep('Loading PDF…')
 
@@ -1865,12 +1759,21 @@ export class PracticeView {
 
     await this.stopAudioForTabSwitch(this.activeTab() ?? undefined)
 
-    const pageContainer = document.createElement('div')
-    pageContainer.style.position = 'relative'
-    const canvasContainer = this.createPdfCanvasContainer()
-    pageContainer.appendChild(canvasContainer)
-    const calibrationOverlay = new CalibrationOverlay(canvasContainer)
-    calibrationOverlay.retime(pdfMeasureMs({ bpm: PDF_DEFAULT_BPM, numerator: PDF_DEFAULT_NUMERATOR })) // spacing for scans until the saved tempo loads
+    const pageView: PdfPageDisplay = new PdfPageDisplay(doc, this.pageContainerEl, {
+      onPageChange: (page, pages, spread) => {
+        if (this.activeHash === tabState.fileHash) this.showPageIndicator(page, pages, spread)
+      },
+      onZoomChange: () => {
+        if (this.activeHash === tabState.fileHash) this.showZoom(tabState)
+      },
+      onPointsChange: (points) => this.handlePdfPointsChange(tabState, points),
+      onSelect: (range) => {
+        tabState.anchorIndex = range?.startIndex ?? null
+        this.applyPdfSelection(tabState, range)
+      },
+      onSeek: (pointIndex, extend) => this.handlePdfSeek(tabState, pointIndex, extend),
+    })
+    pageView.measures.retime(pdfMeasureMs({ bpm: PDF_DEFAULT_BPM, numerator: PDF_DEFAULT_NUMERATOR })) // spacing for scans until the saved tempo loads
 
     const tabState: PdfTabState = {
       kind: 'pdf',
@@ -1878,21 +1781,8 @@ export class PracticeView {
       path,
       title,
       doc,
-      pageCount: doc.numPages,
-      currentPage: 0,
-      zoom: 1,
-      pageContainer,
-      canvasContainer,
-      calibrationOverlay,
-      extraPanes: [],
-      primaryPage: 0,
-      bookMode: false,
-      scrollMode: false,
-      aspects: null,
-      scrollRendered: new Map(),
-      scrollNear: null,
-      scrollTracker: null,
-      points: [],
+      pageView,
+      pageContainer: pageView.el,
       selectedRange: null,
       anchorIndex: null,
       numerator: PDF_DEFAULT_NUMERATOR,
@@ -1903,35 +1793,17 @@ export class PracticeView {
       headMs: 0,
     }
 
-    this.wirePdfPaneInteractions(tabState, calibrationOverlay)
-
-    calibrationOverlay.onChange((points) => {
-      tabState.points = points
-      if (isTracked(tabState)) {
-        void saveCalibrationPoints(tabState.fileHash, points).catch((e) =>
-          console.error('Failed to save calibration points:', e),
-        )
-      }
-      if (this.activeHash !== tabState.fileHash) return
-      this.calibrationStatusEl.textContent = measureCountText(tabState)
-      const hasAudio = points.length >= 2
-      this.renderTransportButtons(tabState.transportState, hasAudio)
-      for (const btn of Object.values(this.speedButtons)) btn.disabled = !hasAudio
-      this.metronomeBtn.disabled = !hasAudio
-    })
-
     let needsAutoScan = false
     if (fileHash) {
       try {
         const [points, tempo] = await Promise.all([listCalibrationPoints(fileHash), getPdfTempo(fileHash)])
         tabState.bpm = tempo.bpm
         tabState.numerator = tempo.beats_per_measure
-        tabState.points = points
-        calibrationOverlay.setPoints(points)
+        pageView.setPoints(points)
         // Space the points at this PDF's tempo — also fixes points saved by
         // older versions, which were always one second apart (240 BPM in 4).
-        calibrationOverlay.retime(pdfMeasureMs(tabState))
-        needsAutoScan = tabState.points.length === 0
+        pageView.measures.retime(pdfMeasureMs(tabState))
+        needsAutoScan = points.length === 0
       } catch (e) {
         console.error('Failed to load calibration points:', e)
       }
@@ -1942,7 +1814,7 @@ export class PracticeView {
     }
 
     this.setLoadingStep('Rendering first page…')
-    await this.showPdfPage(tabState, 0)
+    await pageView.showPage(0)
 
     this.tabs.set(tabState.fileHash, tabState)
     await this.activateTab(tabState)
@@ -1951,8 +1823,8 @@ export class PracticeView {
     // never re-scan one the user has already calibrated/corrected, which
     // would silently fight their edits. Runs after activateTab so the page is
     // already visible and the user isn't staring at a blank/unresponsive UI
-    // while it works; renders each page to its own offscreen canvas (not
-    // tab.canvasContainer) so it doesn't interfere with the user navigating
+    // while it works; renders each page to its own offscreen canvas (not one
+    // on screen) so it doesn't interfere with the user navigating
     // pages while the scan is still running in the background.
     if (needsAutoScan) {
       void this.scanMeasures(tabState)
@@ -1977,9 +1849,8 @@ export class PracticeView {
         })
         if (!this.tabs.has(tab.fileHash)) return
         if (boxes.length > 0) {
-          tab.calibrationOverlay.addPointsFromMeasureBoxes(boxes)
-          this.syncRightPanePoints(tab)
-          setStatus(`Audiveris found ${boxes.length} measure(s) across ${tab.pageCount} page(s).`)
+          tab.pageView.measures.addPointsFromMeasureBoxes(boxes)
+          setStatus(`Audiveris found ${boxes.length} measure(s) across ${tab.pageView.pages} page(s).`)
           return
         }
         console.warn('Audiveris recognised no measures; falling back to the barline scan')
@@ -1996,13 +1867,14 @@ export class PracticeView {
 
   private async autoScanBarlines(tab: PdfTabState): Promise<void> {
     const pageResults: { page: number; systems: StaffSystem[]; canvasWidth: number; canvasHeight: number }[] = []
-    for (let pageNumber = 0; pageNumber < tab.pageCount; pageNumber++) {
+    const pageCount = tab.pageView.pages
+    for (let pageNumber = 0; pageNumber < pageCount; pageNumber++) {
       if (!this.tabs.has(tab.fileHash)) return // tab closed mid-scan
       if (this.activeHash === tab.fileHash) {
-        this.calibrationStatusEl.textContent = `Scanning for barlines: page ${pageNumber + 1} / ${tab.pageCount}...`
+        this.calibrationStatusEl.textContent = `Scanning for barlines: page ${pageNumber + 1} / ${pageCount}...`
       }
       try {
-        const canvas = await renderPdfPage(tab.doc, pageNumber + 1, PDF_BASE_WIDTH * tab.zoom)
+        const canvas = await renderPdfPage(tab.doc, pageNumber + 1, PDF_BASE_WIDTH * tab.pageView.getZoom())
         const pngBytes = await canvasToPngBytes(canvas)
         const systems = await detectBarlines(pngBytes)
         pageResults.push({ page: pageNumber, systems, canvasWidth: canvas.width, canvasHeight: canvas.height })
@@ -2012,139 +1884,17 @@ export class PracticeView {
     }
 
     if (!this.tabs.has(tab.fileHash)) return
-    tab.calibrationOverlay.addPointsFromBarlinesAcrossPages(pageResults)
-    this.syncRightPanePoints(tab)
+    tab.pageView.measures.addPointsFromBarlinesAcrossPages(pageResults)
     if (this.activeHash === tab.fileHash) {
       const count = pageResults.reduce((n, r) => n + r.systems.reduce((m, s) => m + s.barline_xs.length, 0), 0)
-      this.calibrationStatusEl.textContent = `Auto-detected ${count} measure(s) across ${tab.pageCount} page(s) — double-check them, the detector isn't always right.`
+      this.calibrationStatusEl.textContent = `Auto-detected ${count} measure(s) across ${pageCount} page(s) — double-check them, the detector isn't always right.`
     }
-  }
-
-  /**
-   * Single-page mode: shows exactly `pageNumber`. Book mode: aligns
-   * `pageNumber` down to its even spread start (0&1, 2&3, ...) — same rule
-   * `BookPageView.showPage` uses for `.mscz` — and renders that page into
-   * the primary/left pane, `+1` into `rightPane` (left blank past the last
-   * page, for an odd-paged document's final spread).
-   */
-  private async showPdfPage(tab: PdfTabState, pageNumber: number): Promise<void> {
-    if (pageNumber < 0 || pageNumber >= tab.pageCount) return
-    if (tab.scrollMode) return this.showPdfScrollPage(tab, pageNumber)
-    const spreadStart = tab.bookMode ? pageNumber - (pageNumber % 2) : pageNumber
-
-    const turned = tab.primaryPage !== spreadStart
-    tab.currentPage = spreadStart
-    tab.primaryPage = spreadStart
-    await this.renderPdfPane(tab, { canvasContainer: tab.canvasContainer, calibrationOverlay: tab.calibrationOverlay, currentPage: tab.currentPage }, spreadStart, () => tab.currentPage === spreadStart)
-    if (tab.currentPage !== spreadStart) return // stale: navigated elsewhere while this render was in flight
-    if (turned && this.activeHash === tab.fileHash) this.scrollPageAreaToStart()
-
-    const right = tab.bookMode ? tab.extraPanes[0] : undefined
-    if (right) {
-      const rightPage = spreadStart + 1
-      if (rightPage >= tab.pageCount) {
-        right.canvasContainer.querySelector('canvas')?.remove()
-        right.currentPage = rightPage
-        setStagePage(right.canvasContainer, null)
-      } else {
-        right.currentPage = rightPage
-        await this.renderPdfPane(tab, right, rightPage, () => right.currentPage === rightPage)
-      }
-    }
-
-    this.updatePdfPageIndicator(tab)
   }
 
   /** A page turn (manual or playback-driven) starts reading at the new page's top-left, not wherever the previous page was scrolled to. */
   private scrollPageAreaToStart(): void {
     this.pageContainerEl.scrollTop = 0
     this.pageContainerEl.scrollLeft = 0
-  }
-
-  private updatePdfPageIndicator(tab: PdfTabState): void {
-    if (this.activeHash !== tab.fileHash) return
-    const start = tab.currentPage
-    const spread = tab.bookMode && !tab.scrollMode
-    this.pageIndicatorEl.textContent = spread
-      ? `Pages ${start + 1}-${Math.min(start + 2, tab.pageCount)} / ${tab.pageCount}`
-      : `Page ${start + 1} / ${tab.pageCount}`
-    this.prevBtn.disabled = start <= 0
-    this.nextBtn.disabled = start >= tab.pageCount - (spread ? 2 : 1)
-  }
-
-  /** Scroll mode's `showPdfPage`: scrolls to the page (its placeholder is already the right size) and makes sure it's rendered. */
-  private async showPdfScrollPage(tab: PdfTabState, pageNumber: number): Promise<void> {
-    tab.currentPage = pageNumber
-    tab.scrollTracker?.setCurrent(pageNumber)
-    this.pdfPanes(tab)[pageNumber]?.canvasContainer.scrollIntoView({ block: 'start', inline: 'start' })
-    this.updatePdfPageIndicator(tab)
-    await this.renderPdfScrollPane(tab, pageNumber)
-  }
-
-  /** Renders scroll-mode page `pageNumber` at the tab's current zoom unless it already is. */
-  private async renderPdfScrollPane(tab: PdfTabState, pageNumber: number): Promise<void> {
-    const pane = this.pdfPanes(tab)[pageNumber]
-    if (!pane || !tab.scrollMode) return
-    const zoom = tab.zoom
-    if (tab.scrollRendered.get(pageNumber) === zoom) return
-    tab.scrollRendered.set(pageNumber, zoom)
-    try {
-      const canvas = await renderPdfPage(tab.doc, pageNumber + 1, PDF_BASE_WIDTH * zoom)
-      if (!tab.scrollMode || tab.scrollRendered.get(pageNumber) !== zoom) return // mode or zoom changed mid-render
-      pane.canvasContainer.querySelector('canvas')?.remove()
-      pane.canvasContainer.insertBefore(canvas, pane.canvasContainer.firstChild)
-    } catch (e) {
-      tab.scrollRendered.delete(pageNumber)
-      console.error(`Failed to render page ${pageNumber + 1}:`, e)
-    }
-  }
-
-  /** Sizes every scroll-mode pane to its page's footprint at the current zoom, so unrendered pages reserve the right room. */
-  private sizePdfScrollPanes(tab: PdfTabState): void {
-    const width = PDF_BASE_WIDTH * tab.zoom
-    this.pdfPanes(tab).forEach((pane, i) => {
-      const aspect = tab.aspects?.[i] ?? tab.aspects?.[0] ?? 0.77
-      pane.canvasContainer.style.width = `${width}px`
-      pane.canvasContainer.style.height = `${width / aspect}px`
-    })
-  }
-
-  /** Zoom change in scroll mode: resize all placeholders, keep the reading position, and re-render whatever is near the viewport. */
-  private relayoutPdfScroll(tab: PdfTabState): void {
-    preserveScrollRatio(this.pageContainerEl, () => this.sizePdfScrollPanes(tab))
-    this.observePdfScroll(tab)
-  }
-
-  /** (Re)starts the near-viewport render observer and current-page tracker over scroll mode's panes. */
-  private observePdfScroll(tab: PdfTabState): void {
-    tab.scrollNear?.disconnect()
-    tab.scrollTracker?.disconnect()
-    tab.scrollNear = new NearViewportObserver(this.pageContainerEl, (i) => void this.renderPdfScrollPane(tab, i))
-    tab.scrollTracker = new CurrentPageTracker(this.pageContainerEl, (i) => {
-      tab.currentPage = i
-      this.updatePdfPageIndicator(tab)
-    })
-    tab.scrollTracker.setCurrent(tab.currentPage)
-    this.pdfPanes(tab).forEach((pane, i) => {
-      tab.scrollNear!.observe(pane.canvasContainer, i)
-      tab.scrollTracker!.observe(pane.canvasContainer, i)
-    })
-  }
-
-  /** Renders `pageNumber` into one pane (left or right), guarded by `stillCurrent` against a stale response landing after the user navigated elsewhere while this render was in flight — same race `showPdfPage` itself already guarded against before book mode gave it two panes to manage instead of one. */
-  private async renderPdfPane(tab: PdfTabState, pane: PdfPane, pageNumber: number, stillCurrent: () => boolean): Promise<void> {
-    const canvas = await renderPdfPage(tab.doc, pageNumber + 1, PDF_BASE_WIDTH * tab.zoom)
-    if (!stillCurrent()) return
-    // Remove only the old <canvas>, not canvasContainer's whole subtree —
-    // CalibrationOverlay's own layers (dots/drag-rect) are also mounted
-    // inside canvasContainer (so they stay sized/positioned exactly to the
-    // canvas, see that constructor call's comment), and innerHTML = '' would
-    // silently detach them from the DOM on every page change/zoom, leaving
-    // `render()` drawing into disconnected nodes nothing ever displays.
-    pane.canvasContainer.querySelector('canvas')?.remove()
-    pane.canvasContainer.insertBefore(canvas, pane.canvasContainer.firstChild)
-    pane.calibrationOverlay.setPage(pageNumber)
-    setStagePage(pane.canvasContainer, pageNumber)
   }
 
   /** Updates the Play button's icon/title and both buttons' disabled state to match `state` — called every time a tab's transportState changes, including on tab (re)activation. */
@@ -2157,33 +1907,37 @@ export class PracticeView {
     this.stopBtn.disabled = !hasAudio || state === 'stopped'
   }
 
-  /** Moves the always-visible head marker to `headMs` for the active `.mscz` tab, by finding the timeline event whose window contains it (same "last event at or before this time" rule Cursor's own poll lookup uses) — also flips to that event's page if needed, since the marker only makes sense on the currently-displayed page. */
-  private updateMsczHeadMarker(tab: MsczTabState): void {
-    const events = tab.timeline?.events ?? []
-    const event = events[indexAtOrBefore(measureTimes(tab), tab.headMs)]
-    if (!event) return
-    if (!tab.pageView.stageFor(event.page)) void tab.pageView.showPage(event.page)
+  /**
+   * Puts the always-visible head marker on the measure `tab`'s head is in
+   * (the last one starting at or before `headMs`). With `turnPage`, shows
+   * that measure's page first if it isn't showing. Without, a head whose
+   * page isn't showing — the user turned away from it — takes the marker
+   * (and the playing-measure box) off the page rather than leaving it at the
+   * same spot on a different page.
+   */
+  private updateHeadMarker(tab: TabState, turnPage = true): void {
+    const index = indexAtOrBefore(measureTimes(tab), tab.headMs)
+    const page = tab.kind === 'mscz' ? tab.timeline?.events[index]?.page : tab.pageView.points[index]?.page
+    if (page === undefined) return
+    if (turnPage && !tab.pageView.stageFor(page)) void tab.pageView.showPage(page)
     if (this.activeHash !== tab.fileHash) return
-    this.mountOverlaysOnPage(tab, event.page)
-    const { width, height } = this.pageSize(tab, event.page)
-    this.headMarker.setPosition((event.bbox.x / width) * 100, (event.bbox.y / height) * 100)
-  }
-
-  /** Same idea as updateMsczHeadMarker, but over calibration points — nearest point at or before `headMs`. `turnPage: false` only places it if its page is showing. */
-  private updatePdfHeadMarker(tab: PdfTabState, turnPage = true): void {
-    const point = tab.calibrationOverlay.getPoints()[indexAtOrBefore(measureTimes(tab), tab.headMs)]
-    if (!point) return
-    if (turnPage && !this.pdfPaneFor(tab, point.page)) void this.showPdfPage(tab, point.page)
-    if (this.activeHash !== tab.fileHash) return
-    const pane = this.pdfPaneFor(tab, point.page)
-    if (pane) pane.canvasContainer.appendChild(this.headMarker.el)
-    // point.x/y are already a 0-1 fraction of the page — no canvas-size division needed.
-    this.headMarker.setPosition(point.x * 100, point.y * 100)
-  }
-
-  private updateHeadMarker(tab: TabState): void {
-    if (tab.kind === 'mscz') this.updateMsczHeadMarker(tab)
-    else this.updatePdfHeadMarker(tab)
+    const stage = tab.pageView.stageFor(page)
+    if (!stage) {
+      this.headMarker.el.remove()
+      this.cursorBoxEl.remove()
+      return
+    }
+    if (tab.kind === 'mscz') {
+      const { bbox } = tab.timeline!.events[index]
+      this.mountOverlaysOnPage(tab, page)
+      const { width, height } = this.pageSize(tab, page)
+      this.headMarker.setPosition((bbox.x / width) * 100, (bbox.y / height) * 100)
+    } else {
+      // A point's x/y are already fractions of its page.
+      const point = tab.pageView.points[index]
+      stage.appendChild(this.headMarker.el)
+      this.headMarker.setPosition(point.x * 100, point.y * 100)
+    }
   }
 
   /** Moves `tab`'s playback head to `targetMs` and updates the marker immediately — safe in any transport state (seeking while stopped/paused just repositions the marker; seeking while playing also repositions the live audio engine via seekMidi). Clears the active loop if `targetMs` falls outside it, per "an explicit seek always wins over a standing loop." */
@@ -2205,7 +1959,7 @@ export class PracticeView {
       tab.selectionOverlay.setSelection(null)
     } else {
       tab.selectedRange = null
-      for (const pane of this.pdfPanes(tab)) pane.calibrationOverlay.setSelection(null)
+      tab.pageView.setSelection(null)
     }
     if (this.activeHash === tab.fileHash) this.selectionStatusEl.textContent = ''
     await this.setLoop(tab, null)
@@ -2226,7 +1980,7 @@ export class PracticeView {
 
     if (active.kind === 'pdf') {
       await this.loadPdfTabTempoMap(active)
-      this.pdfCursor.setItems(active.calibrationOverlay.getPoints())
+      this.pdfCursor.setItems(active.pageView.points)
     }
     await playMidi(false)
     await setPlaybackSpeed(active.speed)
@@ -2269,10 +2023,7 @@ export class PracticeView {
     // The "currently playing" highlight only means anything while playing
     // (or paused mid-measure) — the head marker alone shows where play resumes.
     this.cursorBoxEl.style.display = 'none'
-    if (active.kind === 'pdf') {
-      active.calibrationOverlay.setPlayingIndex(null)
-      for (const pane of active.extraPanes) pane.calibrationOverlay.setPlayingIndex(null)
-    }
+    if (active.kind === 'pdf') active.pageView.setPlayingIndex(null, null)
     active.transportState = 'stopped'
     // Head resets to the active loop's start if one is set (loop stays
     // armed across Stop, see setLoop), else to the start of the
@@ -2312,17 +2063,21 @@ export class PracticeView {
    * display owns its own DOM subtree, so swapping cleanly means destroying
    * the old one and constructing the new one, as opening a new tab does.
    *
-   * PDF: the primary pane is reused; `extraPanes` is rebuilt (the book
-   * spread's right page, or every other page in scroll mode).
+   * PDF: `PdfPageDisplay.setMode` re-arranges its own panes.
    */
   private async setDisplayModeForActiveTab(change: { book?: boolean; scroll?: boolean }): Promise<void> {
     const active = this.activeTab()
     if (!active) return
     if (change.book && active.kind === 'mscz' && active.wideLayout) return
-    const book = change.book ?? active.bookMode
-    const scroll = change.scroll ?? active.scrollMode
-    if (active.kind === 'mscz') await this.setMsczDisplayMode(active, book, scroll)
-    else await this.setPdfDisplayMode(active, book, scroll)
+    const book = change.book ?? displayMode(active).book
+    const scroll = change.scroll ?? displayMode(active).scroll
+    if (active.kind === 'mscz') {
+      await this.setMsczDisplayMode(active, book, scroll)
+    } else {
+      this.headMarker.el.remove() // its pane may be about to go
+      await active.pageView.setMode(book, scroll)
+      this.updateHeadMarker(active, false) // back on whichever pane shows its page, without leaving the page being read
+    }
     setPressed(this.bookModeBtn, book)
     setPressed(this.scrollModeBtn, scroll)
   }
@@ -2379,7 +2134,7 @@ export class PracticeView {
   private updateBookModeAvailability(tab: TabState): void {
     const wide = tab.kind === 'mscz' && tab.wideLayout
     this.bookModeBtn.disabled = wide
-    setPressed(this.bookModeBtn, tab.bookMode)
+    setPressed(this.bookModeBtn, displayMode(tab).book)
     this.bookModeBtn.title = wide
       ? 'Book mode is unavailable in the wide layout'
       : 'Book mode: show two pages side by side'
@@ -2450,91 +2205,18 @@ export class PracticeView {
     }
   }
 
-  /** Removes every extra pane (and scroll observers/sizing), leaving just the primary pane, unstyled for any mode. */
-  private teardownPdfExtras(tab: PdfTabState): void {
-    tab.scrollNear?.disconnect()
-    tab.scrollTracker?.disconnect()
-    tab.scrollNear = null
-    tab.scrollTracker = null
-    tab.scrollRendered.clear()
-    for (const pane of tab.extraPanes) {
-      pane.calibrationOverlay.destroy()
-      pane.canvasContainer.remove()
+  /** A PDF's measure points changed (a scan, a rescan, a tempo change): saves them and refreshes what depends on them. */
+  private handlePdfPointsChange(tab: PdfTabState, points: CalibrationPoint[]): void {
+    if (isTracked(tab)) {
+      void saveCalibrationPoints(tab.fileHash, points).catch((e) => console.error('Failed to save calibration points:', e))
     }
-    tab.extraPanes = []
-    tab.canvasContainer.classList.remove('book-page', 'scroll-page')
-    tab.canvasContainer.style.width = ''
-    tab.canvasContainer.style.height = ''
-  }
-
-  private async ensurePdfAspects(tab: PdfTabState): Promise<number[]> {
-    if (tab.aspects) return tab.aspects
-    const aspects: number[] = []
-    for (let i = 1; i <= tab.pageCount; i++) {
-      const vp = (await tab.doc.getPage(i)).getViewport({ scale: 1 })
-      aspects.push(vp.width / vp.height)
-    }
-    tab.aspects = aspects
-    return aspects
-  }
-
-  private async setPdfDisplayMode(active: PdfTabState, book: boolean, scroll: boolean): Promise<void> {
-    const currentPage = active.currentPage
-    this.teardownPdfExtras(active)
-    active.bookMode = book
-    active.scrollMode = scroll
-    active.pageContainer.classList.remove('scroll-spread', 'scroll-vertical', 'scroll-horizontal')
-    active.pageContainer.classList.toggle('book-spread', book && !scroll)
-    this.headMarker.el.remove()
-
-    if (scroll) {
-      await this.ensurePdfAspects(active)
-      active.pageContainer.classList.add('scroll-spread', book ? 'scroll-horizontal' : 'scroll-vertical')
-      active.canvasContainer.classList.add('scroll-page')
-      active.primaryPage = 0
-      active.calibrationOverlay.setPage(0)
-      setStagePage(active.canvasContainer, 0)
-      active.canvasContainer.querySelector('canvas')?.remove()
-      for (let i = 1; i < active.pageCount; i++) {
-        const container = this.createPdfCanvasContainer()
-        container.classList.add('scroll-page')
-        active.pageContainer.appendChild(container)
-        const overlay = new CalibrationOverlay(container)
-        overlay.setPoints(active.points)
-        overlay.setPage(i)
-        this.wirePdfPaneInteractions(active, overlay)
-        setStagePage(container, i)
-        active.extraPanes.push({ canvasContainer: container, calibrationOverlay: overlay, currentPage: i })
-      }
-      active.currentPage = Math.min(currentPage, active.pageCount - 1)
-      this.sizePdfScrollPanes(active)
-      this.observePdfScroll(active)
-      await this.showPdfScrollPage(active, active.currentPage)
-      this.updatePdfHeadMarker(active, false)
-      return
-    }
-
-    if (book) {
-      active.canvasContainer.classList.add('book-page')
-      const rightCanvasContainer = this.createPdfCanvasContainer()
-      rightCanvasContainer.classList.add('book-page', 'book-page-right')
-      active.pageContainer.appendChild(rightCanvasContainer)
-      const rightCalibrationOverlay = new CalibrationOverlay(rightCanvasContainer)
-      rightCalibrationOverlay.setPoints(active.points)
-      this.wirePdfPaneInteractions(active, rightCalibrationOverlay)
-      active.extraPanes = [{ canvasContainer: rightCanvasContainer, calibrationOverlay: rightCalibrationOverlay, currentPage: currentPage + 1 }]
-    }
-    await this.showPdfPage(active, currentPage)
-    this.updatePdfHeadMarker(active, false) // re-mount it (the old panes are gone) without leaving the page being read
-  }
-
-  /** Wires a pane's `CalibrationOverlay` into the selection/seek handling every pane shares. Only the primary pane also owns persistence (`onChange`), since every pane shows the same points. */
-  private wirePdfPaneInteractions(tab: PdfTabState, overlay: CalibrationOverlay): void {
-    overlay.onSelect((range) => {
-      tab.anchorIndex = range?.startIndex ?? null
-      this.applyPdfSelection(tab, range)
-    })
-    overlay.onSeek((pointIndex, extend) => this.handlePdfSeek(tab, pointIndex, extend))
+    if (this.activeHash !== tab.fileHash) return
+    this.calibrationStatusEl.textContent = measureCountText(tab)
+    this.updateHeadMarker(tab, false)
+    const hasAudio = points.length >= 2
+    this.renderTransportButtons(tab.transportState, hasAudio)
+    for (const btn of Object.values(this.speedButtons)) btn.disabled = !hasAudio
+    this.metronomeBtn.disabled = !hasAudio
   }
 
   /** A click on measure `pointIndex`: seeks there, or with shift selects (and loops) everything from the last-clicked measure (or the start of the current selection) to it. */
@@ -2545,13 +2227,8 @@ export class PracticeView {
       return
     }
     tab.anchorIndex = pointIndex
-    const point = tab.calibrationOverlay.getPoints()[pointIndex]
+    const point = tab.pageView.points[pointIndex]
     if (point) void this.seekActive(tab, point.time_ms)
-  }
-
-  /** Re-pushes the primary pane's point list into `rightPane`'s independent `CalibrationOverlay` instance — call after any mutation (`addPointsFromBarlines*`, `clearAllPoints`) made through the primary pane, so book mode's second pane doesn't silently go stale relative to it. No-op outside book mode. */
-  private syncRightPanePoints(tab: PdfTabState): void {
-    for (const pane of tab.extraPanes) pane.calibrationOverlay.setPoints(tab.calibrationOverlay.getPoints())
   }
 
   /** Picks up `tool`, or puts it down if it's already the active one. */
@@ -2600,7 +2277,7 @@ export class PracticeView {
     return {
       placementFor: (_kind, click) => click,
       resolveLegacy: (measureIndex) => {
-        const point = tab.calibrationOverlay.getPoints().find((p) => p.measure === measureIndex)
+        const point = tab.pageView.points.find((p) => p.measure === measureIndex)
         return point ? { page: point.page, x: point.x, y: point.y } : null
       },
     }
@@ -2614,33 +2291,12 @@ export class PracticeView {
   }
 
   private goToPrevPage(): void {
-    const active = this.activeTab()
-    if (!active) return
-    if (active.kind === 'mscz') {
-      void active.pageView.prev()
-    } else {
-      const step = active.bookMode && !active.scrollMode ? 2 : 1
-      void this.showPdfPage(active, active.currentPage - step)
-    }
+    void this.activeTab()?.pageView.prev()
   }
 
   private goToNextPage(): void {
-    const active = this.activeTab()
-    if (!active) return
-    if (active.kind === 'mscz') {
-      void active.pageView.next()
-    } else {
-      const step = active.bookMode && !active.scrollMode ? 2 : 1
-      void this.showPdfPage(active, active.currentPage + step)
-    }
+    void this.activeTab()?.pageView.next()
   }
-}
-
-/** Records which page a PDF page-stage shows (`null`: none) and announces it — the PDF-side twin of what `PageView.setContent` does for `.mscz` stages. */
-function setStagePage(stage: HTMLElement, page: number | null): void {
-  if (page === null) delete stage.dataset.page
-  else stage.dataset.page = String(page)
-  stage.dispatchEvent(new CustomEvent(PAGE_RENDERED_EVENT, { bubbles: true }))
 }
 
 function isPdfFile(name: string): boolean {

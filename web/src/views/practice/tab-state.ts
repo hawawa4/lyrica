@@ -1,29 +1,34 @@
 import type { WebMscore, Positions, ScoreFormat } from '../../score-engine'
 import type { PdfDocument } from '../../pdf-engine'
 import type { MeasureRange } from '../../render/SelectionOverlay'
-import type { NearViewportObserver, CurrentPageTracker } from '../../render/scroll-utils'
-import type { CalibrationOverlay, PointRange } from '../CalibrationOverlay'
-import type { CalibrationPoint, MidiStream, Piece, StaffRole, Timeline } from '../../types'
+import type { PointRange } from '../CalibrationOverlay'
+import type { PdfPageDisplay } from './PdfPageDisplay'
+import type { MidiStream, Piece, StaffRole, Timeline } from '../../types'
 import type { StaffMode } from './timing'
 
 /** stopped: head at rest, no audio engine activity. playing: Cursor is polling. paused: frozen mid-playback, resumable from exactly this position. */
 export type TransportState = 'stopped' | 'playing' | 'paused'
 
-/** "Page display" mode: a single rendered page (today's default), or a two-page "book" spread (`BookPageView`). Both expose this exact shape — see `BookPageView`'s module docs for why that's the chosen integration point rather than threading a mode flag through every call site. */
-export interface PageDisplay {
-  setScore(score: WebMscore, pageCount: number): Promise<void>
+/** What every tab's page display offers, `.mscz` or PDF: navigation, zoom, and the stage showing a page. */
+export interface PageNavigator {
   showPage(index: number): Promise<void>
   next(): Promise<void>
   prev(): Promise<void>
+  /** The page showing (the first of a book spread; the one most in view in scroll mode). */
   readonly page: number
   readonly pages: number
   getZoom(): number
   setZoom(zoom: number): void
   setZoomToWidth(availableWidthPx: number): void
   setZoomToHeight(availableHeightPx: number): void
-  getPositions(): Positions | null
-  /** The concrete page-stage element currently showing `page`, or `null` — needed because book mode has two independent stages, only one of which holds any given page at a time. See `PageView.stageFor`'s docs. */
+  /** The concrete page-stage element currently showing `page`, or `null` — book and scroll modes have several stages, each on its own page. */
   stageFor(page: number): HTMLElement | null
+}
+
+/** A `.mscz` tab's page display — `PageView`, `BookPageView` or `ScrollPageView`, swapped wholesale on a mode change (see `BookPageView`'s module docs for why the mode is a choice of class rather than a flag threaded through every call). */
+export interface PageDisplay extends PageNavigator {
+  setScore(score: WebMscore, pageCount: number): Promise<void>
+  getPositions(): Positions | null
 }
 
 /** Shared shape of `SelectionOverlay` and `BookPageView`'s own onSelect/onSeek facade (see that file's docs). */
@@ -105,40 +110,16 @@ export interface MsczTabState {
   scrollMode: boolean
 }
 
-/** One rendered PDF page's own container + measure overlay — `PdfTabState`'s `canvasContainer`/`calibrationOverlay`/`currentPage` fields are exactly this shape; book mode adds a second one (`rightPane`) rather than duplicating these three fields inline. */
-export interface PdfPane {
-  canvasContainer: HTMLDivElement
-  calibrationOverlay: CalibrationOverlay
-  currentPage: number
-}
-
 export interface PdfTabState {
   kind: 'pdf'
   fileHash: string
   path: string | null
   title: string
   doc: PdfDocument
-  pageCount: number
-  currentPage: number
-  zoom: number
+  /** The pages, in whichever display mode, and the measure points drawn on them. */
+  pageView: PdfPageDisplay
+  /** `pageView.el` — the element mounted into the page area while this tab is active. */
   pageContainer: HTMLDivElement
-  canvasContainer: HTMLDivElement
-  calibrationOverlay: CalibrationOverlay
-  /** Book mode's second page-stage, alongside this tab's own primary `canvasContainer`/`calibrationOverlay`/`currentPage` (which always plays the "left" role) — `null` outside book mode. Both panes' `CalibrationOverlay`s are independently interactive (drag-select, double-click-seek) and are kept showing the same underlying `points` array; only the primary one owns persistence (`onChange` -> `saveCalibrationPoints`), since both views are always in sync on the same data, not independent copies. */
-  extraPanes: PdfPane[]
-  /** The page the primary pane shows — equals `currentPage` except in scroll mode, where `currentPage` is whichever page is most in view while the primary pane stays on page 0. */
-  primaryPage: number
-  /** Whether this tab is currently showing a single page or a two-page "book" spread — mirrors `MsczTabState.bookMode`. */
-  bookMode: boolean
-  /** Scroll mode: `extraPanes` holds every page after the first, rendered lazily as they near the viewport. */
-  scrollMode: boolean
-  /** width/height of each page, filled in when scroll mode is first entered (placeholders need it before a page renders). */
-  aspects: number[] | null
-  /** Scroll mode's zoom each page was last rendered at — a page is re-rendered when this differs from the current zoom. */
-  scrollRendered: Map<number, number>
-  scrollNear: NearViewportObserver | null
-  scrollTracker: CurrentPageTracker | null
-  points: CalibrationPoint[]
   selectedRange: PointRange | null
   /** The measure shift+click extends a selection from — see `MsczTabState.anchorElid`. */
   anchorIndex: number | null
@@ -170,5 +151,10 @@ export const isTracked = (tab: { fileHash: string }): boolean => !tab.fileHash.s
 
 /** Start time of each measure the head can sit on: the timeline's (unrolled) events, or a PDF's measure points. */
 export function measureTimes(tab: TabState): number[] {
-  return tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.calibrationOverlay.getPoints().map((p) => p.time_ms)
+  return tab.kind === 'mscz' ? (tab.timeline?.events ?? []).map((e) => e.time_ms) : tab.pageView.points.map((p) => p.time_ms)
+}
+
+/** Whether `tab` shows a two-page book spread and/or the scrolling strip. */
+export function displayMode(tab: TabState): { book: boolean; scroll: boolean } {
+  return tab.kind === 'mscz' ? { book: tab.bookMode, scroll: tab.scrollMode } : { book: tab.pageView.bookMode, scroll: tab.pageView.scrollMode }
 }
