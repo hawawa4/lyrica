@@ -1754,9 +1754,14 @@ export class PracticeView {
     scrollMode: boolean,
     getTabState: () => MsczTabState,
   ): { pageView: PageDisplay; selectionOverlay: SelectionSource } {
+    // Scroll mode already scrolls each page to its own top (`ScrollPageView.showPage`).
+    let shownPage: number | null = null
     const onPageChange = (page: number, pages: number): void => {
       const tabState = getTabState()
+      const turned = page !== shownPage
+      shownPage = page
       if (this.activeHash !== tabState.fileHash) return
+      if (turned && !scrollMode) this.scrollPageAreaToStart()
       this.pageIndicatorEl.textContent = `Page ${page + 1} / ${pages}`
       this.prevBtn.disabled = page <= 0
       this.nextBtn.disabled = page >= pages - 1
@@ -2285,10 +2290,12 @@ export class PracticeView {
     if (tab.scrollMode) return this.showPdfScrollPage(tab, pageNumber)
     const spreadStart = tab.bookMode ? pageNumber - (pageNumber % 2) : pageNumber
 
+    const turned = tab.primaryPage !== spreadStart
     tab.currentPage = spreadStart
     tab.primaryPage = spreadStart
     await this.renderPdfPane(tab, { canvasContainer: tab.canvasContainer, calibrationOverlay: tab.calibrationOverlay, currentPage: tab.currentPage }, spreadStart, () => tab.currentPage === spreadStart)
     if (tab.currentPage !== spreadStart) return // stale: navigated elsewhere while this render was in flight
+    if (turned && this.activeHash === tab.fileHash) this.scrollPageAreaToStart()
 
     const right = tab.bookMode ? tab.extraPanes[0] : undefined
     if (right) {
@@ -2304,6 +2311,12 @@ export class PracticeView {
     }
 
     this.updatePdfPageIndicator(tab)
+  }
+
+  /** A page turn (manual or playback-driven) starts reading at the new page's top-left, not wherever the previous page was scrolled to. */
+  private scrollPageAreaToStart(): void {
+    this.pageContainerEl.scrollTop = 0
+    this.pageContainerEl.scrollLeft = 0
   }
 
   private updatePdfPageIndicator(tab: PdfTabState): void {
