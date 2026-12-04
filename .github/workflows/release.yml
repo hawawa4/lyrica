@@ -143,6 +143,18 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
 
+      # Gradle's own downloads (the wrapper distribution, AGP, Kotlin plugins).
+      # Maven Central rate-limits GitHub's shared runner IPs (HTTP 429 failed
+      # v4.0.0's first run), so keep them between releases.
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('crates/desktop/gen/android/**/*.gradle*', 'crates/desktop/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
       - name: Release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -170,7 +182,12 @@ jobs:
       # release APK. The Justfile's android_env reads these; the runner image
       # sets JAVA_HOME_21_X64, ANDROID_HOME and ANDROID_NDK_LATEST_HOME (shell
       # env, not visible to `${{ env.* }}`).
-      - run: JAVA_HOME_ANDROID="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME" just android-build aarch64
+      #
+      # One retry after a pause: a 429 from Maven Central is transient, and the
+      # second attempt reuses the already-compiled Rust library.
+      - run: |
+          export JAVA_HOME_ANDROID="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          just android-build aarch64 || { echo "::warning::APK build failed; retrying in 60s"; sleep 60; just android-build aarch64; }
 
       - name: Collect APK
         env:
