@@ -16,7 +16,8 @@ val tauriProperties = Properties().apply {
 
 // Release signing: create `keystore.properties` next to this project's
 // `settings.gradle` (git-ignored) with storeFile/storePassword/keyAlias/
-// keyPassword — see docs/android.md. Without it the release APK is unsigned.
+// keyPassword — see docs/android.md. Without it the release APK is signed
+// with the debug key.
 val keystoreProperties = Properties().apply {
     val propFile = rootProject.file("keystore.properties")
     if (propFile.exists()) {
@@ -59,7 +60,9 @@ android {
             }
         }
         getByName("release") {
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            // Without keystore.properties, sign with the debug key: the APK
+            // installs for personal use, but isn't fit for distribution.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             optimization {
                enable = true
             }

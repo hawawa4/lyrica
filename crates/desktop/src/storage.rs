@@ -54,11 +54,12 @@ mod android {
     async fn run<R: Runtime, T: serde::de::DeserializeOwned + Send + 'static>(
         app: AppHandle<R>,
         command: &'static str,
+        args: serde_json::Value,
     ) -> Result<T, String> {
         tauri::async_runtime::spawn_blocking(move || {
             app.state::<Storage>()
                 .0
-                .run_mobile_plugin::<T>(command, ())
+                .run_mobile_plugin::<T>(command, args)
                 .map_err(|e| e.to_string())
         })
         .await
@@ -67,23 +68,35 @@ mod android {
 
     #[tauri::command]
     pub async fn has_all_files_access(app: AppHandle) -> Result<bool, String> {
-        Ok(run::<_, Granted>(app, "hasAllFilesAccess").await?.granted)
+        Ok(
+            run::<_, Granted>(app, "hasAllFilesAccess", serde_json::Value::Null)
+                .await?
+                .granted,
+        )
     }
 
     /// Opens the system settings page for Lyrica's "All files access" and
     /// reports whether it was granted once the user comes back.
     #[tauri::command]
     pub async fn request_all_files_access(app: AppHandle) -> Result<bool, String> {
-        Ok(run::<_, Granted>(app, "requestAllFilesAccess")
-            .await?
-            .granted)
+        Ok(
+            run::<_, Granted>(app, "requestAllFilesAccess", serde_json::Value::Null)
+                .await?
+                .granted,
+        )
     }
 
     /// A folder picked by the user, as a filesystem path, or `None` if they
     /// cancelled. Errors for folders that have no path (e.g. a cloud provider).
+    /// The picker opens at `start_path` (the current library folder) if given,
+    /// else Documents.
     #[tauri::command]
-    pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
-        Ok(run::<_, Picked>(app, "pickFolder").await?.path)
+    pub async fn pick_folder(
+        app: AppHandle,
+        start_path: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let args = serde_json::json!({ "startPath": start_path });
+        Ok(run::<_, Picked>(app, "pickFolder", args).await?.path)
     }
 }
 
@@ -100,7 +113,8 @@ mod other {
     }
 
     #[tauri::command]
-    pub fn pick_folder() -> Result<Option<String>, String> {
+    pub fn pick_folder(start_path: Option<String>) -> Result<Option<String>, String> {
+        let _ = start_path;
         Err("pick_folder is Android-only; use the dialog plugin".into())
     }
 }

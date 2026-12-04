@@ -4,10 +4,15 @@ Lyrica builds as an Android APK with Tauri 2's mobile support. The same
 `crates/desktop` crate is compiled as a `cdylib` (`lyrica_lib`) that the
 generated Kotlin activity loads; the frontend is the unchanged `web/` build.
 
-Status: tested on an Android 15 tablet emulator (Pixel Tablet, 2560x1600,
-x86_64): library folder picking and scanning, tags, opening `.mscz` scores,
-rendering, and playback (cursor follows, AAudio stream runs) all work. Not
-yet tested on a real arm64 device.
+Status: works on a real tablet (Lenovo Idea Tab TB336FU, Android 16, arm64)
+and the Android 15 tablet emulator: library folder picking and scanning,
+tags, opening `.mscz` scores, rendering, and piano playback in sync with the
+cursor. Memory: ~520MB PSS, ~280MB of it the decoded soundfont.
+
+**Test audio with a release build.** A debug build can't render audio fast
+enough on a tablet CPU: the stream underruns constantly and notes come out
+chopped to their attacks, which sounds like a glockenspiel instead of a
+piano. Release builds play cleanly (0 underruns).
 
 ## Toolchain (user-local, nothing system-wide)
 
@@ -23,8 +28,8 @@ The Justfile's `android_env` points `JAVA_HOME`/`ANDROID_HOME`/`NDK_HOME` there
 (override with `JAVA_HOME_ANDROID`, `ANDROID_HOME`, `NDK_HOME`).
 
 ```
-just android-build                    # release APK, arm64 (real tablets)
-just android-build aarch64 --debug    # debug-signed arm64 APK, installs as-is
+just android-build                    # release APK, arm64 (real tablets) — use this on devices
+just android-build aarch64 --debug    # debug build: UI work only, audio stutters
 just android-build x86_64 --debug     # for the emulator
 just android-dev                      # live-reload on a connected device
 ```
@@ -40,9 +45,12 @@ Emulator (headless works; KVM is available):
 
 ## Signing a release APK
 
-Without a key the release APK is `app-universal-release-unsigned.apk`, which
-Android refuses to install. Create a key once and keep it safe (losing it
-means users must uninstall to update):
+Without a key the release APK is signed with the local debug key
+(`~/.android/debug.keystore`): fine to sideload on your own tablet, not for
+distribution — and an APK signed with a different key can't be installed over
+it without uninstalling (which wipes markers/ratings). For a real release,
+create a key once and keep it safe (losing it means users must uninstall to
+update):
 
 ```
 ~/Android/jdk21/bin/keytool -genkey -v -keystore ~/Android/lyrica-release.jks \
@@ -72,7 +80,8 @@ keyPassword=...
   and scoped storage blocks plain path access. `storage.rs` +
   `gen/android/.../StoragePlugin.kt` ask for "All files access"
   (`MANAGE_EXTERNAL_STORAGE`) and pick a folder with the system document-tree
-  picker, converted back to a `/storage/...` path — so `mp_core::library`'s
+  picker (opened at the current library folder or Documents; the storage
+  root itself can't be picked), converted back to a `/storage/...` path — so `mp_core::library`'s
   scan and `readFile(path)` work unchanged. Fine for sideloading; Google Play
   only allows that permission for file-manager-like apps, so a Play release
   would need a SAF-based (content URI) library instead.
@@ -90,8 +99,8 @@ created by `cargo tauri android init`. Its own `.gitignore` keeps build output,
 
 ## Known gaps / next steps
 
-- Test on a real arm64 tablet: audio latency, the ~250MB decoded soundfont's
-  RAM, and wasm rendering speed on a mobile CPU.
+- Device connection: enable Developer options, then *USB debugging* inside it
+  (separate switch), and accept the "Allow USB debugging?" prompt.
 - Touch: the UI is mouse-first (hover tooltips, drag-to-select a loop). Loop
   selection by touch-drag and larger hit targets need checking.
 - Title text of a MuseScore 2.x score ("Flowering Night") rendered some letters

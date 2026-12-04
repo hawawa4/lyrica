@@ -270,14 +270,15 @@ export function getKnowledgeLevels(fileHashes: string[]): Promise<Record<string,
  * they cancelled. On Android this first makes sure Lyrica has "All files
  * access" (the library is scanned and read by path — see
  * `crates/desktop/src/storage.rs`), sending the user to its settings page if
- * not; elsewhere it's the dialog plugin's folder picker.
+ * not; elsewhere it's the dialog plugin's folder picker. Android's picker
+ * opens at `current` (the library folder so far), or Documents.
  */
-export async function pickLibraryFolder(): Promise<string | null> {
+export async function pickLibraryFolder(current: string | null): Promise<string | null> {
   if (isAndroid()) {
     if (!(await invoke<boolean>('has_all_files_access')) && !(await invoke<boolean>('request_all_files_access'))) {
       throw new Error('Lyrica needs "All files access" to read your scores folder.')
     }
-    return invoke<string | null>('pick_folder')
+    return invoke<string | null>('pick_folder', { startPath: current })
   }
   const { open } = await import('@tauri-apps/plugin-dialog')
   const selected = await open({ directory: true, multiple: false })

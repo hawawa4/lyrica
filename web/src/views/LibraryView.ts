@@ -409,7 +409,7 @@ export class LibraryView {
   private async chooseFolder(): Promise<void> {
     let selected: string | null
     try {
-      selected = await pickLibraryFolder()
+      selected = await pickLibraryFolder(this.rootFolder)
     } catch (e) {
       // Android: "All files access" refused, or a folder with no path
       // (a cloud provider). Say why on the button itself; clicking retries.
