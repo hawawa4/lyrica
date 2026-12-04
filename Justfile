@@ -100,6 +100,28 @@ release: fetch-soundfont fetch-cjk-font
     @echo "Release bundles:"
     @ls -1sh target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage
 
+# Android toolchain (see docs/android.md). Defaults match a user-local install
+# under ~/Android; override with the usual env vars.
+android_env := 'export JAVA_HOME="${JAVA_HOME_ANDROID:-$HOME/Android/jdk21}" ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"; export NDK_HOME="${NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"; export PATH="$JAVA_HOME/bin:$PATH"'
+
+# `target` is aarch64 (real devices) or x86_64 (the emulator); pass `--debug`
+# as `mode` for a debug-signed build that installs as-is. Release APKs are
+# signed only when crates/desktop/gen/android/keystore.properties exists.
+# Build an Android tablet APK (see docs/android.md).
+android-build target="aarch64" mode="": fetch-soundfont fetch-cjk-font
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{android_env}}
+    cd crates/desktop && cargo tauri android build --apk --target {{target}} {{mode}}
+    ls -1sh gen/android/app/build/outputs/apk/universal/*/*.apk
+
+# Run the app on a connected device/emulator with the frontend dev server.
+android-dev:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{android_env}}
+    cd crates/desktop && cargo tauri android dev
+
 # Run everything a release depends on, locally, BEFORE pushing a version tag:
 # version consistency (release.yml's `prepare`), the same checks as ci.yml
 # (fmt, clippy, tests, web, landing page, workflow lint), then the real bundle

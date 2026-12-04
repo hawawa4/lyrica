@@ -1,0 +1,102 @@
+# Android (tablet) build
+
+Lyrica builds as an Android APK with Tauri 2's mobile support. The same
+`crates/desktop` crate is compiled as a `cdylib` (`lyrica_lib`) that the
+generated Kotlin activity loads; the frontend is the unchanged `web/` build.
+
+Status: tested on an Android 15 tablet emulator (Pixel Tablet, 2560x1600,
+x86_64): library folder picking and scanning, tags, opening `.mscz` scores,
+rendering, and playback (cursor follows, AAudio stream runs) all work. Not
+yet tested on a real arm64 device.
+
+## Toolchain (user-local, nothing system-wide)
+
+| What | Where |
+| --- | --- |
+| JDK 21 (Temurin) — the system JDK 25 is too new for the Android Gradle Plugin | `~/Android/jdk21` |
+| Android SDK (cmdline-tools, platform-tools, platform 36, build-tools 36.1) | `~/Android/Sdk` |
+| NDK 29 | `~/Android/Sdk/ndk/29.0.14206865` |
+| Emulator + `system-images;android-35;google_apis;x86_64`, AVD `lyrica_tablet` | `~/Android/Sdk`, `~/.android/avd` |
+| Rust targets `aarch64/armv7/i686/x86_64-linux-android` | rustup |
+
+The Justfile's `android_env` points `JAVA_HOME`/`ANDROID_HOME`/`NDK_HOME` there
+(override with `JAVA_HOME_ANDROID`, `ANDROID_HOME`, `NDK_HOME`).
+
+```
+just android-build                    # release APK, arm64 (real tablets)
+just android-build aarch64 --debug    # debug-signed arm64 APK, installs as-is
+just android-build x86_64 --debug     # for the emulator
+just android-dev                      # live-reload on a connected device
+```
+
+APKs land in `crates/desktop/gen/android/app/build/outputs/apk/universal/`.
+Install with `adb install -r <apk>`.
+
+Emulator (headless works; KVM is available):
+
+```
+~/Android/Sdk/emulator/emulator -avd lyrica_tablet -no-window -no-audio -gpu swiftshader_indirect
+```
+
+## Signing a release APK
+
+Without a key the release APK is `app-universal-release-unsigned.apk`, which
+Android refuses to install. Create a key once and keep it safe (losing it
+means users must uninstall to update):
+
+```
+~/Android/jdk21/bin/keytool -genkey -v -keystore ~/Android/lyrica-release.jks \
+  -keyalg RSA -keysize 4096 -validity 10000 -alias lyrica
+```
+
+then `crates/desktop/gen/android/keystore.properties` (git-ignored):
+
+```
+storeFile=/home/<you>/Android/lyrica-release.jks
+storePassword=...
+keyAlias=lyrica
+keyPassword=...
+```
+
+## What's different on Android
+
+- **Entry point**: `src/lib.rs` holds `run()` (`#[tauri::mobile_entry_point]`);
+  `src/main.rs` just calls it on desktop.
+- **Audio**: cpal's Android backend is oboe (C++). Nothing links the NDK's C++
+  runtime for it, so `build.rs` links `c++_static`/`c++abi` — without that the
+  app dies at `System.loadLibrary` ("cannot locate symbol `__cxa_pure_virtual`").
+- **Soundfont**: bundled resources are APK assets; `resource_dir()` is an
+  `asset://localhost/` URI that only `tauri-plugin-fs` can read (it copies the
+  asset into the cache dir). `lib.rs` loads it through `FsExt`.
+- **Library folder**: `tauri-plugin-dialog` has no folder picker on Android,
+  and scoped storage blocks plain path access. `storage.rs` +
+  `gen/android/.../StoragePlugin.kt` ask for "All files access"
+  (`MANAGE_EXTERNAL_STORAGE`) and pick a folder with the system document-tree
+  picker, converted back to a `/storage/...` path — so `mp_core::library`'s
+  scan and `readFile(path)` work unchanged. Fine for sideloading; Google Play
+  only allows that permission for file-manager-like apps, so a Play release
+  would need a SAF-based (content URI) library instead.
+- **Updater**: compiled out (`mp-core`'s `updater` feature is desktop-only);
+  the commands exist but return an error, which the update chip only logs.
+- **OMR**: Audiveris can't run on Android, so PDFs always use the `cv-barline`
+  scan (`omr_available` is false — no code change needed).
+- **Edge-to-edge**: Android 15+ forces it and the WebView reports no safe-area
+  insets, so `MainActivity.kt` pads the content root by the system bars.
+
+`crates/desktop/gen/android/` is committed (it holds `MainActivity.kt`,
+`StoragePlugin.kt`, the manifest permissions and the signing config); it was
+created by `cargo tauri android init`. Its own `.gitignore` keeps build output,
+`jniLibs` and generated sources out.
+
+## Known gaps / next steps
+
+- Test on a real arm64 tablet: audio latency, the ~250MB decoded soundfont's
+  RAM, and wasm rendering speed on a mobile CPU.
+- Touch: the UI is mouse-first (hover tooltips, drag-to-select a loop). Loop
+  selection by touch-drag and larger hit targets need checking.
+- Title text of a MuseScore 2.x score ("Flowering Night") rendered some letters
+  as music glyphs (`o`->`°`, `h`->`♮`). The text is drawn by webmscore's wasm
+  as paths, so this is probably not Android-specific — compare on desktop.
+- Opening single files outside the library (the file picker returns
+  `content://` URIs) isn't wired up; only the library is.
+- Release builds aren't in CI (`release.yml`).

@@ -37,6 +37,10 @@ The library view (`web/src/views/UpdateNotice.ts`) shows a small non-modal "Lyri
 
 How it installs depends on `Install::detect()`: an AppImage (`$APPIMAGE`) is downloaded next to itself and atomically renamed over; a `.deb` (exe under `/usr/`, not `/usr/local/`) is downloaded and installed with `pkexec apt-get install` (polkit password dialog — a GUI has no tty for sudo). Anything else (`cargo run`, `/usr/local/bin`) has no release artifact to update from, so the chip just opens the release page. Every download is verified against the release's `SHA256SUMS.txt` and refused without one. Both depend on `release.yml`: the asset names are Tauri's `Lyrica_<version>_amd64.{AppImage,deb}`, and the running version is `CARGO_PKG_VERSION`, which `release.yml`'s `prepare` job already requires to equal the tag — keep both in sync if the release job changes.
 
+## Android
+
+`just android-build [aarch64|x86_64] [--debug]` builds a tablet APK from the same crate (`lyrica_lib`, a `cdylib` on Android). The toolchain (JDK 21, SDK, NDK) is user-local under `~/Android`; `crates/desktop/gen/android/` is the committed Gradle project with the hand-written `MainActivity.kt` (edge-to-edge insets) and `StoragePlugin.kt` (library folder access). Platform differences — oboe's libc++ link, soundfont via `FsExt`, "All files access", no updater/OMR — and the signing setup are in `docs/android.md`.
+
 ## UI conventions (`web/`)
 
 - Icons are inline SVG from `web/src/icons.ts` (`icon('play')`, Material glyphs on a 24px grid, `currentColor`) — no emoji or unicode-glyph icons. Add new glyphs there.
