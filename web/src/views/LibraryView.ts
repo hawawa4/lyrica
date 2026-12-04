@@ -5,6 +5,7 @@ import {
   isTauri,
   listPinnedFiles,
   listRecentFiles,
+  pickLibraryFolder,
   pinFile,
   scanLibrary,
   setKnowledgeLevel,
@@ -406,9 +407,18 @@ export class LibraryView {
   }
 
   private async chooseFolder(): Promise<void> {
-    const { open } = await import('@tauri-apps/plugin-dialog')
-    const selected = await open({ directory: true, multiple: false })
-    if (!selected || Array.isArray(selected)) return
+    let selected: string | null
+    try {
+      selected = await pickLibraryFolder()
+    } catch (e) {
+      // Android: "All files access" refused, or a folder with no path
+      // (a cloud provider). Say why on the button itself; clicking retries.
+      console.error('Failed to pick a folder:', e)
+      this.chooseFolderBtn.title = String(e instanceof Error ? e.message : e)
+      if (!this.rootFolder) this.rootFolderLabel.textContent = 'Allow file access\u2026'
+      return
+    }
+    if (!selected) return
     try {
       const settings = await setRootFolder(selected)
       this.applyRootFolder(settings.root_folder)

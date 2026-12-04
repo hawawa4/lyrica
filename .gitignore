@@ -3,7 +3,7 @@
 **/target
 
 # Tauri auto-generated schemas
-crates/desktop/gen/
+crates/desktop/gen/schemas/
 
 # Node
 node_modules/
@@ -19,3 +19,6 @@ assets/*.sf3
 
 # CJK font — fetched on demand via `just fetch-cjk-font`, not committed (~4.5MB)
 web/public/vendor/fonts/
+
+# Android: resources (the soundfont) are copied in at build time
+crates/desktop/gen/android/app/src/main/assets/

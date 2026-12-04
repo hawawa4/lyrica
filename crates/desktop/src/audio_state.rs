@@ -79,10 +79,18 @@ impl AudioState {
     /// Reads and decodes the soundfont on its own thread, then hands it to
     /// the player. The player lock is only taken for the final hand-off, so
     /// the audio callback never waits on the decode.
-    pub fn load_soundfont_in_background(&self, path: PathBuf) {
+    ///
+    /// `read` fetches the file's bytes (also on that thread): a plain
+    /// `std::fs::read` on desktop, but on Android bundled resources live
+    /// inside the APK and have to go through `tauri-plugin-fs`.
+    pub fn load_soundfont_in_background(
+        &self,
+        path: PathBuf,
+        read: impl FnOnce(&PathBuf) -> std::io::Result<Vec<u8>> + Send + 'static,
+    ) {
         let player = self.player.clone();
         thread::spawn(move || {
-            let loaded = std::fs::read(&path)
+            let loaded = read(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| synth::load_soundfont(&bytes).map_err(|e| e.to_string()));
             match loaded {

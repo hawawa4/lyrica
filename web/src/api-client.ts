@@ -34,6 +34,11 @@ export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
+/** True on Android (the Tauri mobile build), where some desktop paths — folder dialogs, file access — work differently. */
+export function isAndroid(): boolean {
+  return isTauri() && /\bAndroid\b/.test(navigator.userAgent)
+}
+
 /** Invokes a desktop command. The Tauri API is imported lazily, which keeps it out of a plain-browser bundle's startup. */
 async function invoke<T = void>(command: string, args?: InvokeArgs): Promise<T> {
   if (!isTauri()) throw new Error(`${command}: desktop-only for now`)
@@ -258,6 +263,25 @@ export function setKnowledgeLevel(fileHash: string, level: KnowledgeLevel | null
 /** Bulk lookup for the library view's lists — one IPC round-trip rather than one per row. Unrated hashes are absent from the result. */
 export function getKnowledgeLevels(fileHashes: string[]): Promise<Record<string, KnowledgeLevel>> {
   return invoke('get_knowledge_levels', { fileHashes })
+}
+
+/**
+ * Lets the user pick the library folder, returning its path or `null` if
+ * they cancelled. On Android this first makes sure Lyrica has "All files
+ * access" (the library is scanned and read by path — see
+ * `crates/desktop/src/storage.rs`), sending the user to its settings page if
+ * not; elsewhere it's the dialog plugin's folder picker.
+ */
+export async function pickLibraryFolder(): Promise<string | null> {
+  if (isAndroid()) {
+    if (!(await invoke<boolean>('has_all_files_access')) && !(await invoke<boolean>('request_all_files_access'))) {
+      throw new Error('Lyrica needs "All files access" to read your scores folder.')
+    }
+    return invoke<string | null>('pick_folder')
+  }
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const selected = await open({ directory: true, multiple: false })
+  return !selected || Array.isArray(selected) ? null : selected
 }
 
 // ───────────── PDF measures and tempo ─────────────
