@@ -125,7 +125,7 @@ android-dev:
 # Run everything a release depends on, locally, BEFORE pushing a version tag:
 # version consistency (release.yml's `prepare`), the same checks as ci.yml
 # (fmt, clippy, tests, web, landing page, workflow lint), then the real bundle
-# build (`just release`). A pushed tag that fails CI burns the version number.
+# builds (`just release`, `just android-build`). A pushed tag that fails CI burns the version number.
 preflight:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -148,6 +148,9 @@ preflight:
     docker build -t lyrica-site:preflight site/
     docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7
     just release
+    # release.yml also builds the APK (with the real key; locally it's signed
+    # with the debug key, which is enough to prove it builds).
+    just android-build aarch64
     if [ -n "$(git status --porcelain)" ]; then
         echo "working tree is dirty; commit everything before tagging:" >&2
         git status --short >&2; exit 1

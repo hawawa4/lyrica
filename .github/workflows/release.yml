@@ -99,29 +99,112 @@ jobs:
       # `just release` fetches the soundfont + CJK font, then builds .deb and .AppImage.
       - run: just release
 
-      - name: Collect bundles and checksums
+      - name: Collect bundles
         run: |
           mkdir dist
           cp target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage dist/
-          cd dist && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v7
         with:
-          name: bundles
+          name: bundles-linux
+          path: dist/*
+          if-no-files-found: error
+
+  # Tablet APK (arm64 only — every Android tablet of the last several years).
+  # The runner image ships the Android SDK, an NDK and JDK 21; Gradle fetches
+  # the compile SDK platform itself. Signed with the release key from the repo
+  # secrets — see docs/android.md. Every release must use the same key, or
+  # Android refuses to install it over the previous version, so a missing key
+  # fails the job instead of falling back to a throwaway debug key.
+  build-android:
+    name: Build (Android)
+    needs: [prepare, ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: extractions/setup-just@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache soundfont
+        uses: actions/cache@v6
+        with:
+          path: assets/MuseScore_General.sf3
+          key: soundfont-${{ hashFiles('Justfile') }}
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+
+      - name: Release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD secrets are not set (docs/android.md)"
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/lyrica-release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > crates/desktop/gen/android/keystore.properties
+
+      - run: npm ci
+        working-directory: web
+      # `just android-build` fetches the soundfont + CJK font, then builds the
+      # release APK. The Justfile's android_env reads these; the runner image
+      # sets JAVA_HOME_21_X64, ANDROID_HOME and ANDROID_NDK_LATEST_HOME (shell
+      # env, not visible to `${{ env.* }}`).
+      - run: JAVA_HOME_ANDROID="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME" just android-build aarch64
+
+      - name: Collect APK
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          apk=crates/desktop/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          # Fails if Gradle left it unsigned (named *-unsigned.apk).
+          test -f "$apk"
+          cp "$apk" "dist/Lyrica_${VERSION}_arm64.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles-android
           path: dist/*
           if-no-files-found: error
 
   publish:
     name: Publish GitHub release
-    needs: [prepare, build]
+    needs: [prepare, build, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: bundles
+          pattern: bundles-*
+          merge-multiple: true
           path: dist
+      # The desktop updater verifies its download against this file
+      # (crates/core/src/updater) — keep the name and `sha256sum` format.
+      - name: Checksums
+        run: cd dist && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Create release (and tag, if it doesn't exist yet)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

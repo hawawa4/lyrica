@@ -66,6 +66,25 @@ keyAlias=lyrica
 keyPassword=...
 ```
 
+### In the release workflow
+
+`release.yml`'s `build-android` job builds the arm64 APK and publishes it as
+`Lyrica_<version>_arm64.apk` next to the `.deb`/AppImage (covered by
+`SHA256SUMS.txt`). It signs with the same key, from four repository secrets,
+and fails without them rather than publish an APK that can't update the last
+one:
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 lyrica-release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | the store password |
+| `ANDROID_KEY_ALIAS` | `lyrica` |
+| `ANDROID_KEY_PASSWORD` | the key password |
+
+Users install it by allowing "Install unknown apps" for their browser or file
+manager. There's no in-app updater on Android: a new version is installed
+over the old one the same way (data is kept, as long as the key is the same).
+
 ## What's different on Android
 
 - **Entry point**: `src/lib.rs` holds `run()` (`#[tauri::mobile_entry_point]`);
@@ -108,4 +127,4 @@ created by `cargo tauri android init`. Its own `.gitignore` keeps build output,
   as paths, so this is probably not Android-specific — compare on desktop.
 - Opening single files outside the library (the file picker returns
   `content://` URIs) isn't wired up; only the library is.
-- Release builds aren't in CI (`release.yml`).
+- Only arm64 is built; 32-bit-only devices (some budget tablets) can't install it.
