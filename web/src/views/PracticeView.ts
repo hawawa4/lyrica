@@ -73,6 +73,7 @@ import { Playhead, msczPageSize } from './practice/Playhead'
 import { loadEngineScore, type LoadedScore } from './practice/score-loading'
 import { scanPdfMeasures } from './practice/pdf-measures'
 import { installFileDrop } from './practice/file-drop'
+import { TouchGestures } from './practice/touch-gestures'
 
 /** Status-chip text for a selection of 0-based measures `first`..`last`, numbered from 1 like the printed score. */
 function measureRangeText(first: number, last: number): string {
@@ -270,6 +271,15 @@ export class PracticeView {
       },
       { passive: false },
     )
+
+    // Swipe to turn pages, pinch to zoom, long-press-drag to select a loop (touch only — see TouchGestures).
+    new TouchGestures(this.pageContainerEl, () => {
+      const active = this.activeTab()
+      if (!active) return null
+      const { book, scroll } = displayMode(active)
+      const [minZoom, maxZoom] = zoomLimits(active)
+      return { content: active.pageContainer, nav: active.pageView, minZoom, maxZoom, pageStep: scroll ? 0 : book ? 2 : 1 }
+    })
 
     /**
      * A click on the empty area around the page (outside every page-stage)
@@ -1287,7 +1297,7 @@ export class PracticeView {
 
   /** Syncs the zoom field and the +/- buttons to `tab`'s zoom. */
   private showZoom(tab: TabState): void {
-    const [min, max] = tab.kind === 'mscz' ? [MIN_ZOOM, MAX_ZOOM] : [PDF_MIN_ZOOM, PDF_MAX_ZOOM]
+    const [min, max] = zoomLimits(tab)
     this.toolbar.setZoom(tab.pageView.getZoom(), min, max)
   }
 
@@ -1489,4 +1499,9 @@ export class PracticeView {
       },
     }
   }
+}
+
+/** `tab`'s zoom range — a score's SVG and a PDF's canvas have different limits. */
+function zoomLimits(tab: TabState): [number, number] {
+  return tab.kind === 'mscz' ? [MIN_ZOOM, MAX_ZOOM] : [PDF_MIN_ZOOM, PDF_MAX_ZOOM]
 }

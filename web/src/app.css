@@ -83,6 +83,13 @@
   background: var(--bg-page-area);
   display: flex;
   padding: 24px;
+  /* Touch: one-finger panning stays native, but pinch is ours (zooms the score, not the whole app) — see TouchGestures. */
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
+  /* A long press selects measures (TouchGestures): no text selection or callout menu on the sheet. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* Auto margins (not justify-content: center) so a spread wider than the window overflows to the right, where scrolling reaches it, instead of off the unreachable left edge. */
