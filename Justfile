@@ -115,6 +115,10 @@ android-build target="aarch64" mode="": fetch-soundfont fetch-cjk-font
     cd crates/desktop && cargo tauri android build --apk --target {{target}} {{mode}}
     ls -1sh gen/android/app/build/outputs/apk/universal/*/*.apk
 
+# Regenerate the Android launcher icons (crates/desktop/gen/android/.../mipmap-*) from crates/desktop/icons/icon.png. Needs Pillow.
+android-icons:
+    python3 scripts/android_icons.py
+
 # Run the app on a connected device/emulator with the frontend dev server.
 android-dev:
     #!/usr/bin/env bash

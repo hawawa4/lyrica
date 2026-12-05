@@ -43,6 +43,16 @@ Emulator (headless works; KVM is available):
 ~/Android/Sdk/emulator/emulator -avd lyrica_tablet -no-window -no-audio -gpu swiftshader_indirect
 ```
 
+## Launcher icon
+
+The icons in `gen/android/app/src/main/res/mipmap-*` are generated from the
+desktop icon (`crates/desktop/icons/icon.png`, the hat) by `just android-icons`
+— re-run it after changing the logo. Android 8+ uses the adaptive icon
+(`mipmap-anydpi-v26/`: the hat as foreground over the solid
+`ic_launcher_background` colour); Android 7 uses the pre-composited
+`ic_launcher.png`/`ic_launcher_round.png`. `cargo tauri android init` would
+regenerate Tauri's default icons — don't re-run it over the committed project.
+
 ## Signing a release APK
 
 Without a key the release APK is signed with the local debug key
