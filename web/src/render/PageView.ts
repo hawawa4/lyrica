@@ -148,6 +148,14 @@ export class PageView {
     }
   }
 
+  /** Renders page `index` into the cache without showing it, so turning to it later is instant — e.g. before a long engine job (a MIDI export) that would otherwise hold up rendering it. */
+  async prefetch(index: number): Promise<void> {
+    const score = this.score
+    if (!score || index < 0 || index >= this.pageCount || this.cache.has(index)) return
+    const svg = await renderPage(score, index)
+    if (this.score === score) this.cache.set(index, svg)
+  }
+
   async next(): Promise<void> {
     await this.showPage(this.currentPage + 1)
   }

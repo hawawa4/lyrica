@@ -65,6 +65,7 @@ export class PracticeToolbar {
   private readonly selectionChip: HTMLSpanElement
   private readonly loopChip: HTMLSpanElement
   private readonly measuresChip: HTMLSpanElement
+  private readonly playbackChip: HTMLSpanElement
   /** Errors and warnings only — a chip that hides itself when empty, dismissed by a click. */
   private readonly statusChip: HTMLSpanElement
   private readonly controlbarEl: HTMLDivElement
@@ -114,6 +115,7 @@ export class PracticeToolbar {
           <span id="selection-status" class="chip"></span>
           <span id="loop-status" class="chip chip-loop"></span>
           <span id="calibration-status" class="chip chip-info"></span>
+          <span id="playback-status" class="chip chip-info" title="The score can be read meanwhile; Play becomes available when this is done"></span>
           <span id="status" class="chip chip-notice" role="status" title="Click to dismiss"></span>
         </div>
         <div class="appbar-actions">
@@ -193,6 +195,7 @@ export class PracticeToolbar {
     this.selectionChip = q('#selection-status')
     this.loopChip = q('#loop-status')
     this.measuresChip = q('#calibration-status')
+    this.playbackChip = q('#playback-status')
     this.statusChip = q('#status')
     this.controlbarEl = q('#controlbar')
     this.transportEl = q('#transport')
@@ -349,6 +352,11 @@ export class PracticeToolbar {
     this.measuresChip.textContent = text
   }
 
+  /** A score's playback still being prepared in the background (see `PracticeView.preparePlayback`) — empty once it's ready. */
+  setPlaybackText(text: string): void {
+    this.playbackChip.textContent = text
+  }
+
   get measuresText(): string {
     return this.measuresChip.textContent ?? ''
   }
@@ -392,6 +400,7 @@ export class PracticeToolbar {
     this.wideLayoutBtn.hidden = kind !== 'mscz' || !isTauri()
     this.setStatus('')
     this.setMeasuresText('')
+    this.setPlaybackText('')
     if (kind !== null) return
     this.setTitle('')
     this.setSelectionText('')

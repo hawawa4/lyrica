@@ -54,6 +54,14 @@ How it installs depends on `Install::detect()`: an AppImage (`$APPIMAGE`) is dow
 - Touch input on the sheet is `web/src/views/practice/touch-gestures.ts` (maths in `gesture-math.ts`): swipe turns pages (single/book mode, only once the page can't pan further that way), pinch zooms (CSS-transform preview, one `setZoom` on release), long-press-then-drag selects a loop. The overlays are mouse-only by design — taps arrive as the browser's compat mouse events, and the long-press drag is replayed as synthetic `mousedown`/`mousemove`/`mouseup`, so a new overlay gets touch for free if it handles mouse. `.page-area` is `touch-action: pan-x pan-y` so native one-finger panning stays but pinch is ours.
 - The sidebar column only exists for multi-piece scores (`#app.no-sidebar` otherwise, toggled in `PracticeView.setPieces`).
 
+## Opening a score (speed)
+
+A long score (a full-OST `.mscz`) is slow to open, worst on Android, where webmscore's wasm runs ~5x slower than in desktop Chromium on the same CPU: the old-format conversion (load → `saveMsc` → load) and above all the MIDI export (`saveMidi`, ~17s for TH08's OST on a desktop-class CPU in the WebView). `PracticeView.openMsczBytes` therefore:
+
+- hashes the file *first* (an already-open file just switches tab; the hash keys the cache);
+- caches the engine-ready bytes (after a conversion/wide re-flow) and the MIDI in IndexedDB (`web/src/score-cache.ts`, keyed by app version + file hash + layout, capped, every failure swallowed) — a repeat open skips both;
+- without a cached MIDI, shows the score after the first page and builds playback in the background (`preparePlayback`): Play is disabled with a "Preparing playback…" chip, the next pages are prefetched first because webmscore's worker runs one job at a time (a page render would otherwise queue behind the export), and the result is dropped if the tab was closed or its score replaced (wide toggle restarts it). A restored session's head position waits in `pendingPosition`.
+
 ## MusicXML
 
 `.musicxml`/`.mxl`/`.xml` are imported by webmscore itself (`WebMscore.load('mxl'|'musicxml', …)`), then immediately re-saved as `.mscz` via the same path as the old-format upgrade in `PracticeView.openMsczBytes`. Everything downstream (timeline, staff/measure layout, pieces) then sees a normal native `.mscz` — Rust never parses MusicXML. The format is sniffed from the bytes (`scoreFormatOf`), since exporters save zipped MusicXML as `.xml`; the library scan likewise only takes `.xml` files whose content is MusicXML (`is_musicxml_content`). Differences from `.mscz`: no `adapt_score_for_engine` (nothing to rewrite), and pieces are detected from the converted bytes, not the original.

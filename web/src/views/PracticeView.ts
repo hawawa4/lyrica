@@ -1,4 +1,5 @@
-import { scoreFormatOf, getMeasurePositions, getMidi } from '../score-engine'
+import { scoreFormatOf, getMeasurePositions, getMidi, type Positions, type WebMscore } from '../score-engine'
+import { cacheGet, cacheKey, cachePut } from '../score-cache'
 import { loadPdf, type PdfDocument } from '../pdf-engine'
 import { PageView, ZOOM_STEP, MIN_ZOOM, MAX_ZOOM, PAGE_RENDERED_EVENT } from '../render/PageView'
 import { SelectionOverlay, type MeasureRange } from '../render/SelectionOverlay'
@@ -81,6 +82,9 @@ function measureRangeText(first: number, last: number): string {
 }
 
 const LOOP_STATUS = 'Looping the selection'
+const PREPARING_PLAYBACK = 'Preparing playback…'
+/** Pages rendered ahead before a background MIDI export ties up the engine (see `preparePlayback`). */
+const PREFETCH_PAGES = 2
 
 function measureCountText(tab: PdfTabState): string {
   return `${tab.pageView.points.length} measure(s) detected.`
@@ -392,6 +396,10 @@ export class PracticeView {
         await this.openPath(saved.path)
         const tab = Array.from(this.tabs.values()).find((t) => t.path === saved.path)
         if (!tab) continue
+        if (tab.kind === 'mscz' && tab.preparingPlayback) {
+          tab.pendingPosition = saved.position // no timeline to place it on yet — `catchUpPlayback` does once there is
+          continue
+        }
         const ms = measureTimes(tab)[saved.position]
         if (ms !== undefined && this.activeHash === tab.fileHash) await this.seekActive(tab, ms)
         else if (ms !== undefined) tab.headMs = ms
@@ -453,7 +461,10 @@ export class PracticeView {
     const withPath = Array.from(this.tabs.values()).filter((t) => t.path !== null)
     saveSession({
       // `SessionTab.position`: the index of the measure the head is in.
-      tabs: withPath.map((t) => ({ path: t.path!, position: Math.max(0, indexAtOrBefore(measureTimes(t), t.headMs)) })),
+      tabs: withPath.map((t) => ({
+        path: t.path!,
+        position: t.kind === 'mscz' && t.pendingPosition !== null ? t.pendingPosition : Math.max(0, indexAtOrBefore(measureTimes(t), t.headMs)),
+      })),
       activePath: this.activeTab()?.path ?? null,
     })
   }
@@ -481,6 +492,10 @@ export class PracticeView {
 
     this.toolbar.showFor(tab.kind)
     this.toolbar.setTitle(tab.title)
+    if (tab.kind === 'mscz') {
+      this.toolbar.setPlaybackText(tab.preparingPlayback ? PREPARING_PLAYBACK : '')
+      this.catchUpPlayback(tab)
+    }
     this.toolbar.setLoopText(tab.loopRegion ? LOOP_STATUS : '')
     this.showDisplayModes(tab)
     this.showZoom(tab)
@@ -524,6 +539,8 @@ export class PracticeView {
     const hasAudio = playable(tab)
     this.toolbar.setTransport('stopped', hasAudio)
     if (hasAudio) await this.loadAudio(tab)
+    // A selection made while playback was still being prepared couldn't become a loop yet.
+    if (tab.kind === 'mscz' && tab.timeline && tab.selection && !tab.loopRegion) this.applyMsczSelection(tab, tab.selection)
     this.renderTabBar()
   }
 
@@ -661,8 +678,6 @@ export class PracticeView {
   }
 
   private async openMsczBytes(bytes: Uint8Array, filename: string, path: string | null): Promise<void> {
-    this.setLoadingStep('Loading score…')
-
     // webmscore's worker-based load() transfers `data.buffer` into the worker
     // (an explicit `Transferable`, see node_modules/webmscore/src/worker-helper.js),
     // which detaches the ArrayBuffer as a side effect, so every load gets its
@@ -675,18 +690,10 @@ export class PracticeView {
     const isMusicXml = format !== 'mscz'
     const wideLayout = isTauri() && loadWideLayoutPref()
 
-    let loaded: LoadedScore
-    try {
-      loaded = await loadEngineScore(originalBytes, format, wideLayout, (step) => this.setLoadingStep(step))
-    } catch (e) {
-      this.toolbar.setStatus(`Failed to open ${filename}: ${errorMessage(e)}`)
-      return
-    }
-    const { score, metadata, loadedBytes } = loaded
-    const title = loaded.title || filename
-
     // Hashed from `originalBytes`, not any upgraded re-save of it — markers
     // and ratings stay anchored to "this piece" across an upgrade round-trip.
+    // First, before the (slow) engine load: the hash keys the score cache,
+    // and a file that's already open needn't be loaded at all.
     let fileHash: string | null = null
     let warning = '' // shown once the tab is up (activating it clears the status chip)
     if (isTauri()) {
@@ -695,7 +702,7 @@ export class PracticeView {
         fileHash = await hashBytes(originalBytes)
       } catch (e) {
         console.error('Failed to compute file hash:', e)
-        warning = `${title} opened, but markers and ratings are unavailable: ${errorMessage(e)}`
+        warning = `${filename} opened, but markers and ratings are unavailable: ${errorMessage(e)}`
       }
     }
 
@@ -703,12 +710,24 @@ export class PracticeView {
     // rather than creating a duplicate tab for the same score — still record
     // it as just-opened so its recency bumps in the library view's recent
     // list, exactly as if a fresh tab had been created.
-    if (fileHash && this.tabs.has(fileHash)) {
-      score.destroy()
-      if (path) await this.recordAndNotifyRecentFile(path, fileHash, title)
+    const open = fileHash ? this.tabs.get(fileHash) : undefined
+    if (fileHash && open) {
+      if (path) await this.recordAndNotifyRecentFile(path, fileHash, open.title)
       await this.switchToTab(fileHash)
       return
     }
+
+    this.setLoadingStep('Loading score…')
+    let loaded: LoadedScore
+    try {
+      loaded = await loadEngineScore(originalBytes, format, wideLayout, fileHash, (step) => this.setLoadingStep(step))
+    } catch (e) {
+      this.toolbar.setStatus(`Failed to open ${filename}: ${errorMessage(e)}`)
+      return
+    }
+    const { score, metadata, loadedBytes } = loaded
+    const title = loaded.title || filename
+    if (warning) warning = warning.replace(filename, title)
 
     await this.releaseAudio(this.activeTab())
 
@@ -726,6 +745,9 @@ export class PracticeView {
       pageContainer,
       timeline: null,
       midiBytes: null,
+      loadedBytes,
+      preparingPlayback: null,
+      pendingPosition: null,
       pieces: [],
       selection: null,
       anchorElid: null,
@@ -749,16 +771,8 @@ export class PracticeView {
     this.setLoadingStep('Rendering first page…')
     await pageView.showPage(0)
 
+    let prepareInBackground = false
     if (isTauri() && fileHash) {
-      this.setLoadingStep('Preparing playback…')
-      const positions = pageView.getPositions() ?? (await getMeasurePositions(score))
-      tabState.midiBytes = await getMidi(score)
-      this.setLoadingStep('Building playback timeline…')
-      const { timeline, staff_roles, chord_streams, chords_default_on } = await importTimeline(positions, tabState.midiBytes, loadedBytes)
-      tabState.timeline = timeline
-      tabState.staffRoles = staff_roles
-      tabState.chordStreams = chord_streams
-      tabState.playChords = chords_default_on
       this.setLoadingStep('Finding pieces…')
       try {
         // MusicXML has no `.mscx` of its own: detect from the imported score.
@@ -766,14 +780,104 @@ export class PracticeView {
       } catch (e) {
         console.error('Failed to detect pieces:', e)
       }
+      // A cached MIDI makes playback quick to set up, so it's ready with the
+      // tab; otherwise exporting it can take minutes on a tablet — the score
+      // opens for reading first, and playback follows (`preparePlayback`).
+      const midi = await cacheGet(cacheKey(fileHash, wideLayout, 'midi'))
+      if (midi) {
+        this.setLoadingStep('Building playback timeline…')
+        try {
+          Object.assign(tabState, await this.buildTimeline(score, pageView.getPositions(), loadedBytes, midi))
+        } catch (e) {
+          console.error('Failed to build the timeline from the cached MIDI:', e)
+          prepareInBackground = true
+        }
+      } else {
+        prepareInBackground = true
+      }
       if (path) await this.recordAndNotifyRecentFile(path, fileHash, title)
     }
 
-    this.setLoadingStep('Loading audio…')
+    if (prepareInBackground) tabState.preparingPlayback = this.preparePlayback(tabState)
+    else this.setLoadingStep('Loading audio…')
     this.tabs.set(tabState.fileHash, tabState)
     await this.activateTab(tabState)
     if (warning) this.toolbar.setStatus(warning)
     this.persistSession()
+  }
+
+  /** The timeline (and what else the MIDI says: staves, chord-symbol channels) for `score`, whose engine bytes are `loadedBytes`, from its MIDI export. */
+  private async buildTimeline(
+    score: WebMscore,
+    positions: Positions | null,
+    loadedBytes: Uint8Array,
+    midiBytes: Uint8Array,
+  ): Promise<Pick<MsczTabState, 'midiBytes' | 'timeline' | 'staffRoles' | 'chordStreams' | 'playChords'>> {
+    const { timeline, staff_roles, chord_streams, chords_default_on } = await importTimeline(
+      positions ?? (await getMeasurePositions(score)),
+      midiBytes,
+      loadedBytes,
+    )
+    return { midiBytes, timeline, staffRoles: staff_roles, chordStreams: chord_streams, playChords: chords_default_on }
+  }
+
+  /**
+   * Builds `tab`'s playback (MIDI export, timeline) in the background while
+   * its pages can already be read — the export is the slowest part of
+   * opening a long score (minutes for a full OST on a tablet). The engine
+   * works one job at a time, so the next pages are rendered first: turning
+   * to them mustn't wait behind the export. Play stays unavailable (with a
+   * chip saying why) until it's done; then the tab gets its audio, if it's
+   * the one showing, and the MIDI is cached for next time.
+   *
+   * The result is dropped if the tab was closed or its score replaced (a
+   * layout change) meanwhile — that path starts its own.
+   */
+  private async preparePlayback(tab: MsczTabState): Promise<void> {
+    const { score, loadedBytes, wideLayout } = tab
+    const current = (): boolean => this.tabs.get(tab.fileHash) === tab && tab.score === score
+    // Starts after the caller has registered the tab, which `current()` checks for.
+    await Promise.resolve()
+    try {
+      if (tab.pageView instanceof PageView) {
+        for (let i = 1; i <= PREFETCH_PAGES; i++) await tab.pageView.prefetch(tab.pageView.page + i)
+      }
+      if (!current()) return
+      const midi = await getMidi(score)
+      if (!current()) return
+      void cachePut(cacheKey(tab.fileHash, wideLayout, 'midi'), midi)
+      const built = await this.buildTimeline(score, tab.pageView.getPositions(), loadedBytes, midi)
+      if (!current()) return
+      Object.assign(tab, built)
+      if (this.activeTab() === tab) await this.playbackReady(tab)
+    } catch (e) {
+      if (!current()) return
+      console.error('Failed to prepare playback:', e)
+      if (this.activeTab() === tab) this.toolbar.setStatus(`Playback isn't available: ${errorMessage(e)}`)
+    } finally {
+      if (tab.score === score) tab.preparingPlayback = null
+      if (this.activeTab() === tab && !tab.preparingPlayback) this.toolbar.setPlaybackText('')
+    }
+  }
+
+  /** The active tab's playback just became available (see `preparePlayback`): what `activateTab` would have done with it. */
+  private async playbackReady(tab: MsczTabState): Promise<void> {
+    this.catchUpPlayback(tab)
+    this.playhead.follow(tab)
+    this.playhead.place(tab, false)
+    this.showStaffAndChords(tab)
+    this.toolbar.setTransport(tab.transportState, true)
+    await this.loadAudio(tab)
+    if (tab.selection && !tab.loopRegion) this.applyMsczSelection(tab, tab.selection)
+    this.persistSession()
+  }
+
+  /** What had to wait for `tab`'s timeline: a restored session's head position. (A selection made meanwhile becomes a loop in `playbackReady`/`activateTab`.) */
+  private catchUpPlayback(tab: MsczTabState): void {
+    if (tab.pendingPosition === null || !tab.timeline) return
+    const ms = measureTimes(tab)[tab.pendingPosition]
+    if (ms !== undefined) tab.headMs = ms
+    tab.pendingPosition = null
   }
 
   /**
@@ -1429,7 +1533,7 @@ export class PracticeView {
       await this.releaseAudio(tab)
       let loaded: LoadedScore
       try {
-        loaded = await loadEngineScore(tab.originalBytes, tab.format, wide, (step) => this.setLoadingStep(step))
+        loaded = await loadEngineScore(tab.originalBytes, tab.format, wide, isTracked(tab) ? tab.fileHash : null, (step) => this.setLoadingStep(step))
       } catch (e) {
         this.toolbar.setStatus(`Couldn't change the layout: ${errorMessage(e)}`)
         return
@@ -1450,6 +1554,7 @@ export class PracticeView {
 
       const previous = tab.score
       tab.score = loaded.score
+      tab.loadedBytes = loaded.loadedBytes
       tab.timeline = timeline
       tab.wideLayout = wide
       saveWideLayoutPref(wide)
@@ -1461,6 +1566,8 @@ export class PracticeView {
         zoom: wide ? 'fit-width' : 1,
       })
       previous.destroy()
+      // Playback still being prepared was for the old score (it drops its result): start over on this one.
+      if (tab.preparingPlayback) tab.preparingPlayback = this.preparePlayback(tab)
       if (tab.selection) tab.selectionOverlay.setSelection(tab.selection)
       // Back to where the head is, which also flips to that measure's page in the new layout.
       await this.activateTab(tab)

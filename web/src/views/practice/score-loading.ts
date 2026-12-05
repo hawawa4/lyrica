@@ -1,5 +1,6 @@
 import { adaptScoreForEngine, widenScorePages } from '../../api-client'
 import { openScore, upgradeScore, type OpenScoreResult, type ScoreFormat, type ScoreMetadata, type WebMscore } from '../../score-engine'
+import { cacheGet, cacheKey, cachePut } from '../../score-cache'
 
 /** A score loaded into webmscore's engine, ready to render. */
 export interface LoadedScore {
@@ -18,15 +19,31 @@ export interface LoadedScore {
  * re-flows the pages onto a landscape page (see `page_layout.rs`).
  * `onStep` hears about the slow steps, for the loading overlay.
  *
+ * With `fileHash` (the original's), a conversion/re-flow's result is cached
+ * (`score-cache.ts`), so the next open loads it directly — one engine load
+ * instead of load, re-save and load again.
+ *
  * Throws if the engine can't open the file.
  */
 export async function loadEngineScore(
   originalBytes: Uint8Array,
   format: ScoreFormat,
   wide: boolean,
+  fileHash: string | null,
   onStep: (step: string) => void,
 ): Promise<LoadedScore> {
     const isMusicXml = format !== 'mscz'
+    const key = fileHash && cacheKey(fileHash, wide, 'engine-bytes')
+    const cached = key && (await cacheGet(key))
+    if (cached) {
+      try {
+        // Already engine-native (the cache only holds re-saves), so a plain load.
+        const result = await openScore(cached.slice())
+        return { score: result.score, metadata: result.metadata, title: result.metadata.title, loadedBytes: cached }
+      } catch (e) {
+        console.warn('Cached score failed to load, loading the original:', e)
+      }
+    }
 
     // Score files from newer MuseScore versions get rewritten into a form the
     // engine understands first (it would otherwise silently drop e.g. every
@@ -75,6 +92,7 @@ export async function loadEngineScore(
       }
       loadedBytes = upgradedBytes
       result = await openScore(upgradedBytes.slice())
+      if (key) void cachePut(key, upgradedBytes)
     }
 
     return { score: result.score, metadata: result.metadata, title: firstMetadata.title, loadedBytes }

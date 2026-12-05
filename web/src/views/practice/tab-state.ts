@@ -81,6 +81,12 @@ export interface MsczTabState {
   timeline: Timeline | null
   /** Cached `saveMidi()` output — re-exporting it on every tab activation costs seconds on a long multi-piece score. */
   midiBytes: Uint8Array | null
+  /** Exactly the `.mscz` the engine holds (see `LoadedScore.loadedBytes`) — the timeline reads its measure layout from it. */
+  loadedBytes: Uint8Array
+  /** Set while the MIDI and timeline are still being built in the background (`PracticeView.preparePlayback`); resolves when they're done or failed. */
+  preparingPlayback: Promise<void> | null
+  /** A restored session's head position (a measure index) waiting for the timeline to exist — see `PracticeView.restoreSession`. */
+  pendingPosition: number | null
   /** Piece boundaries for a multi-piece file (see `PiecesIndex`), detected once at open. Empty/single-entry for an ordinary single-piece file. */
   pieces: Piece[]
   selection: MeasureRange | null
