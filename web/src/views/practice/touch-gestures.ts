@@ -73,20 +73,27 @@ type Gesture =
  * `.page-area`'s `touch-action: pan-x pan-y` keeps the browser's own pinch
  * zoom out of the way; one-finger panning stays native (with momentum).
  * Mouse input never reaches any of this.
+ *
+ * A touch's move/end events go to the element it started on, even after
+ * that element leaves the document — and pages re-render under a resting
+ * finger (playback turning the page, a PDF canvas re-rendering), so the
+ * events then never bubble up to the page area. They're listened for on
+ * that element itself (`track`); and a new first finger always starts a
+ * fresh gesture, so a lost end can't leave one half-finished (which used to
+ * swallow every later tap).
  */
 export class TouchGestures {
   private gesture: Gesture = { kind: 'idle' }
   /** A page-turn or snap-back animation is running — new touches wait for it. */
   private animating = false
+  /** The elements the current touches started on, each listened to for its touch's move/end — see the class docs. */
+  private readonly tracked = new Set<EventTarget>()
 
   constructor(
     private readonly scroller: HTMLElement,
     private readonly target: () => GestureTarget | null,
   ) {
     scroller.addEventListener('touchstart', this.onTouchStart, { passive: true })
-    scroller.addEventListener('touchmove', this.onTouchMove, { passive: false })
-    scroller.addEventListener('touchend', this.onTouchEnd, { passive: false })
-    scroller.addEventListener('touchcancel', this.onTouchCancel)
     // A long press would otherwise also open the WebView's context menu.
     scroller.addEventListener('contextmenu', (e) => {
       if (this.gesture.kind !== 'idle') e.preventDefault()
@@ -94,6 +101,8 @@ export class TouchGestures {
   }
 
   private onTouchStart = (e: TouchEvent): void => {
+    if (e.touches.length === 1) this.abandon() // a new first finger: whatever came before is over, even if its end never arrived
+    this.track(e.target)
     const g = this.gesture
     if (this.animating) {
       this.gesture = { kind: 'done' }
@@ -192,7 +201,7 @@ export class TouchGestures {
         }
         break
     }
-    if (e.touches.length === 0) this.gesture = { kind: 'idle' }
+    if (e.touches.length === 0) this.finish()
   }
 
   private onTouchCancel = (e: TouchEvent): void => {
@@ -201,7 +210,37 @@ export class TouchGestures {
     if (g.kind === 'swipe') void this.animateTo(g.target.content, 0, SNAP_MS).then(() => clearTransform(g.target.content))
     if (g.kind === 'press-drag') window.dispatchEvent(mouse('mouseup', g.last))
     if (g.kind === 'pinch') void this.commitPinch(g)
-    this.gesture = e.touches.length === 0 ? { kind: 'idle' } : { kind: 'done' }
+    if (e.touches.length === 0) this.finish()
+    else this.gesture = { kind: 'done' }
+  }
+
+  /** Listens to `target` for the move/end of a touch that started on it. */
+  private track(target: EventTarget | null): void {
+    if (!target || this.tracked.has(target)) return
+    this.tracked.add(target)
+    target.addEventListener('touchmove', this.onTouchMove as EventListener, { passive: false })
+    target.addEventListener('touchend', this.onTouchEnd as EventListener, { passive: false })
+    target.addEventListener('touchcancel', this.onTouchCancel as EventListener)
+  }
+
+  /** Every finger is up: back to idle, listening to nothing but the next touchstart. */
+  private finish(): void {
+    for (const target of this.tracked) {
+      target.removeEventListener('touchmove', this.onTouchMove as EventListener)
+      target.removeEventListener('touchend', this.onTouchEnd as EventListener)
+      target.removeEventListener('touchcancel', this.onTouchCancel as EventListener)
+    }
+    this.tracked.clear()
+    this.gesture = { kind: 'idle' }
+  }
+
+  /** Drops a gesture whose end never arrived, undoing what it left behind. */
+  private abandon(): void {
+    const g = this.gesture
+    if (g.kind === 'pending') clearTimeout(g.timer)
+    if ((g.kind === 'swipe' || g.kind === 'pinch') && !this.animating) clearTransform(g.target.content)
+    if (g.kind === 'press-drag') window.dispatchEvent(mouse('mouseup', g.last)) // ends the overlay's drag as the finger left it
+    this.finish()
   }
 
   /** Whether a horizontal drag of `dx` is a page-turn swipe: in a paged mode, with the pages already scrolled as far as they go that way. */

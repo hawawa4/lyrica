@@ -21,6 +21,13 @@ export class Cursor<T extends TimedItem = TimedItem> {
   private items: T[] = []
   private pollHandle: number | null = null
   private lastItemIndex = -1
+  /**
+   * Bumped by `stop`/`resync`. A poll awaits the engine (an IPC round trip,
+   * slow on Android), so one sent before playback stopped or the head was
+   * moved can land after — it would put back the old position, as if the
+   * stop or the tap-to-seek never happened. Its result is dropped instead.
+   */
+  private generation = 0
 
   constructor(private readonly onCursorMove: (item: T, itemIndex: number) => void) {}
 
@@ -31,10 +38,18 @@ export class Cursor<T extends TimedItem = TimedItem> {
 
   start(): void {
     this.stop()
+    this.lastItemIndex = -1 // report the starting item even if it's the one playback last stopped in
     this.pollHandle = window.setInterval(() => this.poll(), 50)
   }
 
+  /** The engine was just moved (a seek): forget positions polled before it, and report the next one even if it's the same item. */
+  resync(): void {
+    this.generation++
+    this.lastItemIndex = -1
+  }
+
   stop(): void {
+    this.generation++
     if (this.pollHandle !== null) {
       window.clearInterval(this.pollHandle)
       this.pollHandle = null
@@ -43,7 +58,9 @@ export class Cursor<T extends TimedItem = TimedItem> {
 
   private async poll(): Promise<void> {
     if (this.items.length === 0) return
+    const generation = this.generation
     const positionSecs = await getPlaybackPosition()
+    if (generation !== this.generation) return
     // The Rust `Player`'s playback position already reports time in
     // the original (1.0x) MIDI timeline regardless of playback speed — its
     // internal clock advances by `speed * block_size / sample_rate` per

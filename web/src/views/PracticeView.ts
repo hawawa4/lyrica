@@ -1099,6 +1099,7 @@ export class PracticeView {
       await this.clearSelection(tab)
     }
     if (this.activeHash === tab.fileHash) await seekMidi(targetMs)
+    this.playhead.resync()
     this.playhead.place(tab)
     this.persistSession()
   }

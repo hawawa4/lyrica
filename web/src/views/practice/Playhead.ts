@@ -77,6 +77,12 @@ export class Playhead {
     else this.pdfCursor.start()
   }
 
+  /** The head was moved by hand (a seek): ignore engine positions polled before it. */
+  resync(): void {
+    this.msczCursor.resync()
+    this.pdfCursor.resync()
+  }
+
   /** Stops tracking playback, leaving everything where it is (paused mid-measure, the highlight still means something). */
   pause(): void {
     this.msczCursor.stop()
