@@ -30,6 +30,14 @@ export class ScrollPageView {
   private aspect: number | null = null
   private near: NearViewportObserver | null = null
   private tracker: CurrentPageTracker | null = null
+  /**
+   * The caller's select/seek callbacks. Kept rather than handed straight to
+   * the overlays: those only exist once `setScore` builds them, and the
+   * caller wires its callbacks before that — handing them to the (then
+   * empty) overlay list left every measure unclickable in scroll mode.
+   */
+  private selectCallback: ((range: MeasureRange | null) => void) | null = null
+  private seekCallback: ((elid: number, extend: boolean) => void) | null = null
 
   constructor(
     private readonly container: HTMLElement,
@@ -64,7 +72,9 @@ export class ScrollPageView {
       )
       this.stages.push(stage)
       this.views.push(view)
-      this.overlays.push(new SelectionOverlay(stage))
+      const overlay = new SelectionOverlay(stage)
+      this.overlays.push(overlay)
+      this.wire(overlay, i)
       await view.setScore(score, pageCount, positions)
     }
     this.applyStageSizes()
@@ -162,12 +172,8 @@ export class ScrollPageView {
   }
 
   onSelect(callback: (range: MeasureRange | null) => void): void {
-    this.overlays.forEach((overlay, i) =>
-      overlay.onSelect((range) => {
-        this.overlays.forEach((other, j) => j !== i && other.setSelection(range))
-        callback(range)
-      }),
-    )
+    this.selectCallback = callback
+    this.overlays.forEach((overlay, i) => this.wire(overlay, i))
   }
 
   setSelection(range: MeasureRange | null): void {
@@ -175,7 +181,17 @@ export class ScrollPageView {
   }
 
   onSeek(callback: (elid: number, extend: boolean) => void): void {
-    for (const overlay of this.overlays) overlay.onSeek(callback)
+    this.seekCallback = callback
+    this.overlays.forEach((overlay, i) => this.wire(overlay, i))
+  }
+
+  /** Points page `i`'s overlay at the caller's callbacks; a selection made on it is mirrored onto every other page. */
+  private wire(overlay: SelectionOverlay, i: number): void {
+    overlay.onSelect((range) => {
+      this.overlays.forEach((other, j) => j !== i && other.setSelection(range))
+      this.selectCallback?.(range)
+    })
+    overlay.onSeek((elid, extend) => this.seekCallback?.(elid, extend))
   }
 
   resync(): void {
