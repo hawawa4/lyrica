@@ -92,6 +92,11 @@
   -webkit-touch-callout: none;
 }
 
+/* Fitted to width: the page spans the area edge to edge (PracticeView.fitToWidth). */
+.page-area.fit-width {
+  padding-inline: 0;
+}
+
 /* Auto margins (not justify-content: center) so a spread wider than the window overflows to the right, where scrolling reaches it, instead of off the unreachable left edge. */
 .page-area > :not(.empty-state) {
   margin-inline: auto;

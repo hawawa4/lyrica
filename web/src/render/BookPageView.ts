@@ -93,10 +93,9 @@ export class BookPageView {
   }
 
   setZoomToWidth(availableWidthPx: number): void {
-    // Each page gets half the available width (minus a visual gap the CSS
-    // already accounts for via gap/padding) — same page, same zoom on both
-    // sides, since a book spread shows two pages at matched size.
-    this.left.setZoomToWidth(availableWidthPx / 2)
+    // Each page gets half of what the gap between them leaves — same page,
+    // same zoom on both sides, since a book spread shows two pages at matched size.
+    this.left.setZoomToWidth((availableWidthPx - spreadGap(this.container)) / 2)
     this.right.setZoom(this.left.getZoom())
   }
 
@@ -194,6 +193,11 @@ export class BookPageView {
     this.leftSelectionOverlay.destroy()
     this.rightSelectionOverlay.destroy()
   }
+}
+
+/** The CSS gap between a spread's two pages (`.book-spread`'s `column-gap`), in px. */
+export function spreadGap(spread: HTMLElement): number {
+  return parseFloat(getComputedStyle(spread).columnGap) || 0
 }
 
 export { MIN_ZOOM, MAX_ZOOM }

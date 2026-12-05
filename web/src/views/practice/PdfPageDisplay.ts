@@ -1,5 +1,6 @@
 import { renderPdfPage, type PdfDocument } from '../../pdf-engine'
 import { PAGE_RENDERED_EVENT } from '../../render/PageView'
+import { spreadGap } from '../../render/BookPageView'
 import { NearViewportObserver, CurrentPageTracker, preserveScrollRatio } from '../../render/scroll-utils'
 import { CalibrationOverlay, type PointRange } from '../CalibrationOverlay'
 import type { CalibrationPoint } from '../../types'
@@ -136,9 +137,10 @@ export class PdfPageDisplay implements PageNavigator {
     else void this.showPage(this.currentPage)
   }
 
-  /** Fills `availableWidthPx` — half of it per page when two sit side by side (a book spread, or the horizontal strip). */
+  /** Fills `availableWidthPx` — half of it per page when two sit side by side (a book spread, less the gap between them, or the horizontal strip). */
   setZoomToWidth(availableWidthPx: number): void {
-    this.setZoom((this.book ? availableWidthPx / 2 : availableWidthPx) / PDF_BASE_WIDTH)
+    const pageWidth = !this.book ? availableWidthPx : this.scroll ? availableWidthPx / 2 : (availableWidthPx - spreadGap(this.el)) / 2
+    this.setZoom(pageWidth / PDF_BASE_WIDTH)
   }
 
   setZoomToHeight(availableHeightPx: number): void {

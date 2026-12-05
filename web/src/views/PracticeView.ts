@@ -123,6 +123,8 @@ export class PracticeView {
   /** How many opens are in flight — the loading overlay stays up until the last one finishes. */
   private loadingCount = 0
 
+  /** The zoom each tab was last fitted to width at — while it's still at it, the page area drops its side padding (see `fitToWidth`). */
+  private readonly fitWidthZoom = new WeakMap<TabState, number>()
   private readonly tabs = new Map<string, TabState>()
   private activeHash: string | null = null
   /** Whether the click track is on — a global setting (the audio engine has one player), kept across tab switches. */
@@ -207,7 +209,10 @@ export class PracticeView {
       goToMeasure: (measureIndex) => this.jumpToMeasure(measureIndex),
       zoomBy: (direction) => this.zoomActiveTab(direction),
       setZoom: (zoom) => this.activeTab()?.pageView.setZoom(zoom),
-      fitWidth: () => this.activeTab()?.pageView.setZoomToWidth(this.pageAreaAvailableSize().width),
+      fitWidth: () => {
+        const active = this.activeTab()
+        if (active) this.fitToWidth(active)
+      },
       fitHeight: () => this.activeTab()?.pageView.setZoomToHeight(this.pageAreaAvailableSize().height),
       toggleBookMode: () => {
         const active = this.activeTab()
@@ -1300,6 +1305,19 @@ export class PracticeView {
   private showZoom(tab: TabState): void {
     const [min, max] = zoomLimits(tab)
     this.toolbar.setZoom(tab.pageView.getZoom(), min, max)
+    this.pageContainerEl.classList.toggle('fit-width', this.fitWidthZoom.get(tab) === tab.pageView.getZoom())
+  }
+
+  /**
+   * Zooms `tab` so its page (or spread) spans the page area's full width.
+   * The area's side padding goes while the tab stays at that zoom
+   * (`.fit-width`) — fitting inside it left a visible margin either side.
+   */
+  private fitToWidth(tab: TabState): void {
+    this.pageContainerEl.classList.add('fit-width')
+    tab.pageView.setZoomToWidth(this.pageContainerEl.clientWidth)
+    this.fitWidthZoom.set(tab, tab.pageView.getZoom())
+    if (this.activeTab() === tab) this.showZoom(tab)
   }
 
   /** Zooms the active tab one step in (`direction` 1) or out (-1) — shared by the +/- buttons and ctrl+wheel. */
@@ -1381,7 +1399,7 @@ export class PracticeView {
       // A fit needs a rendered page to know its proportions, and a scroll
       // strip needs the final zoom before it can scroll to the page.
       await pageView.showPage(restore.page)
-      pageView.setZoomToWidth(this.pageAreaAvailableSize().width)
+      this.fitToWidth(active)
     } else {
       pageView.setZoom(restore.zoom)
     }
