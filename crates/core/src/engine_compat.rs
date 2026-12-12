@@ -11,6 +11,12 @@
 //! (saved by MuseScore 4.5.2): 0 `KeySig` elements rendered before this
 //! rewrite, 6 flats on every system after, matching MuseScore's own PDF.
 //!
+//! Pieces: a multi-piece file gets a page break before every piece that
+//! doesn't already start a page (`score_frames::add_piece_page_breaks`), so
+//! no two pieces ever share one. (Not strictly engine compatibility, but this
+//! is the one rewrite every native `.mscz` goes through before it's loaded;
+//! re-saved scores get it again in `page_layout::relayout`.)
+//!
 //! Only the score rootfile is rewritten; every other archive entry is copied
 //! through byte-for-byte. Never touches the user's file on disk — the result
 //! only goes to the in-memory engine.
@@ -21,6 +27,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::mscz::{self, MsczError};
+use crate::score_frames;
 
 /// The rewritten archive, or `None` if nothing in it needed adapting (the
 /// caller then keeps using its original bytes).
@@ -32,7 +39,9 @@ pub fn adapt_for_engine(mscz_bytes: &[u8]) -> Result<Option<Vec<u8>>, MsczError>
         .by_name(&rootfile_path)?
         .read_to_string(&mut contents)?;
 
-    let Some(adapted) = adapt_key_signatures(&contents) else {
+    let keyed = adapt_key_signatures(&contents);
+    let paged = score_frames::add_piece_page_breaks(keyed.as_deref().unwrap_or(&contents));
+    let Some(adapted) = paged.or(keyed) else {
         return Ok(None);
     };
 

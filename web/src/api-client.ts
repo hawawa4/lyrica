@@ -1,4 +1,4 @@
-import type { InvokeArgs } from '@tauri-apps/api/core'
+import type { InvokeArgs, InvokeOptions } from '@tauri-apps/api/core'
 import type { Positions } from './score-engine'
 import type {
   CalibrationPoint,
@@ -40,10 +40,10 @@ export function isAndroid(): boolean {
 }
 
 /** Invokes a desktop command. The Tauri API is imported lazily, which keeps it out of a plain-browser bundle's startup. */
-async function invoke<T = void>(command: string, args?: InvokeArgs): Promise<T> {
+async function invoke<T = void>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   if (!isTauri()) throw new Error(`${command}: desktop-only for now`)
   const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(command, args)
+  return invoke<T>(command, args, options)
 }
 
 /**
@@ -52,8 +52,8 @@ async function invoke<T = void>(command: string, args?: InvokeArgs): Promise<T> 
  * and slow to build and parse for a PDF of tens of MB). The Rust side reads
  * it with `payload_bytes`.
  */
-function invokeBytes<T = void>(command: string, bytes: Uint8Array): Promise<T> {
-  return invoke<T>(command, bytes)
+function invokeBytes<T = void>(command: string, bytes: Uint8Array, options?: InvokeOptions): Promise<T> {
+  return invoke<T>(command, bytes, options)
 }
 
 // ───────────── Scores ─────────────
@@ -69,14 +69,25 @@ export async function adaptScoreForEngine(bytes: Uint8Array): Promise<Uint8Array
   return new Uint8Array(await invokeBytes<ArrayBuffer>('adapt_score_for_engine', bytes))
 }
 
+/** What `relayoutScore` changes besides starting every piece on a new page (see `RelayoutOptions` in `crates/core/src/page_layout.rs`). */
+export interface RelayoutOptions {
+  /** Re-flow onto a wide page of this width / height, with no manual line/page breaks; `null` keeps the page. */
+  wideAspect: number | null
+  /** Shown as the title if the score has no title frame (a MusicXML import can lose its own); `null` for none. */
+  title: string | null
+}
+
 /**
- * Re-lays the `.mscz` out on a wide landscape page with no manual line/page
- * breaks (see `crates/core/src/page_layout.rs`), so systems hold many more
- * measures. Returns the input unchanged outside Tauri.
+ * Re-lays out an engine re-save before it's loaded again (see
+ * `crates/core/src/page_layout.rs`): optionally a wide landscape page whose
+ * systems hold many more measures, optionally a title, and always every
+ * piece of a multi-piece score on a fresh page. The options travel in a
+ * header, the score as the raw body. Returns the input unchanged outside Tauri.
  */
-export async function widenScorePages(bytes: Uint8Array): Promise<Uint8Array> {
+export async function relayoutScore(bytes: Uint8Array, options: RelayoutOptions): Promise<Uint8Array> {
   if (!isTauri()) return bytes
-  return new Uint8Array(await invokeBytes<ArrayBuffer>('widen_score_pages', bytes))
+  const header = encodeURIComponent(JSON.stringify({ wide_aspect: options.wideAspect, title: options.title }))
+  return new Uint8Array(await invokeBytes<ArrayBuffer>('relayout_score', bytes, { headers: { 'lyrica-relayout-options': header } }))
 }
 
 /**

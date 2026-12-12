@@ -45,11 +45,45 @@ pub fn adapt_score_for_engine(request: Request<'_>) -> Result<tauri::ipc::Respon
     )))
 }
 
-/// Same raw binary transport as `adapt_score_for_engine`.
+/// The header carrying `relayout_score`'s options: their JSON, percent-encoded
+/// (`encodeURIComponent` — a header value is ASCII, a title often isn't).
+const RELAYOUT_OPTIONS_HEADER: &str = "lyrica-relayout-options";
+
+/// Same raw binary transport as `adapt_score_for_engine`; the options ride in
+/// a header (`RELAYOUT_OPTIONS_HEADER`), since the body is the score. No
+/// header means the defaults (no wide page, no title).
 #[tauri::command]
-pub fn widen_score_pages(request: Request<'_>) -> Result<tauri::ipc::Response, String> {
+pub fn relayout_score(request: Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let options = match request.headers().get(RELAYOUT_OPTIONS_HEADER) {
+        Some(value) => {
+            let json = percent_decode(value.to_str().map_err(|e| e.to_string())?)?;
+            serde_json::from_str::<api::RelayoutOptions>(&json)
+                .map_err(|e| format!("bad relayout options: {e}"))?
+        }
+        None => api::RelayoutOptions::default(),
+    };
     let bytes = payload_bytes(&request)?.into_owned();
-    Ok(tauri::ipc::Response::new(api::widen_score_pages(bytes)))
+    Ok(tauri::ipc::Response::new(api::relayout_score(
+        bytes, &options,
+    )))
+}
+
+/// Undoes `encodeURIComponent`.
+fn percent_decode(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3).ok_or("truncated percent-escape")?;
+            out.push(u8::from_str_radix(hex, 16).map_err(|e| e.to_string())?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -337,4 +371,20 @@ pub fn pdf_tempo_map(points: Vec<CalibrationPoint>, numerator: u8) -> Vec<TempoM
 #[tauri::command]
 pub fn detect_barlines(request: Request<'_>) -> Result<Vec<StaffSystem>, String> {
     api::detect_barlines(&payload_bytes(&request)?).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn percent_decode_undoes_encode_uri_component() {
+        // encodeURIComponent('{"title":"紅 & 魂"}')
+        assert_eq!(
+            percent_decode("%7B%22title%22%3A%22%E7%B4%85%20%26%20%E9%AD%82%22%7D").unwrap(),
+            r#"{"title":"紅 & 魂"}"#
+        );
+        assert!(percent_decode("%E7%B4").is_err());
+        assert!(percent_decode("%4").is_err());
+    }
 }

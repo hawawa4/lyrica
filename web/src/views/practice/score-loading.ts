@@ -1,4 +1,4 @@
-import { adaptScoreForEngine, widenScorePages } from '../../api-client'
+import { adaptScoreForEngine, relayoutScore } from '../../api-client'
 import { openScore, upgradeScore, type OpenScoreResult, type ScoreFormat, type ScoreMetadata, type WebMscore } from '../../score-engine'
 import { cacheGet, cacheKey, cachePut } from '../../score-cache'
 
@@ -14,10 +14,12 @@ export interface LoadedScore {
 
 /**
  * Loads a score into webmscore's engine, ready to render: the whole
- * adapt → (widen) → open → upgrade pipeline, shared by opening a file and by
- * re-laying an open one out. `originalBytes` is never modified. `wide`
- * re-flows the pages onto a landscape page (see `page_layout.rs`).
- * `onStep` hears about the slow steps, for the loading overlay.
+ * adapt → open → (re-save → relayout → open) pipeline, shared by opening a
+ * file and by re-laying an open one out. `originalBytes` is never modified.
+ * `wideAspect` re-flows the pages onto a landscape page that much wider than
+ * tall (see `page_layout.rs`); `null` keeps the score's own page.
+ * `fallbackTitle` (the file name) titles a MusicXML import that has no title
+ * of its own. `onStep` hears about the slow steps, for the loading overlay.
  *
  * With `fileHash` (the original's), a conversion/re-flow's result is cached
  * (`score-cache.ts`), so the next open loads it directly — one engine load
@@ -28,12 +30,14 @@ export interface LoadedScore {
 export async function loadEngineScore(
   originalBytes: Uint8Array,
   format: ScoreFormat,
-  wide: boolean,
+  wideAspect: number | null,
   fileHash: string | null,
+  fallbackTitle: string,
   onStep: (step: string) => void,
 ): Promise<LoadedScore> {
     const isMusicXml = format !== 'mscz'
-    const key = fileHash && cacheKey(fileHash, wide, 'engine-bytes')
+    const wide = wideAspect !== null
+    const key = fileHash && cacheKey(fileHash, { wideAspect }, 'engine-bytes')
     const cached = key && (await cacheGet(key))
     if (cached) {
       try {
@@ -77,18 +81,21 @@ export async function loadEngineScore(
     // page size stored in files from MuseScore 4.1+ (`fileVersion` 450), but
     // honours it in its own re-save (which is 400) — so the page is widened
     // in the re-saved bytes, never in the original's.
+    //
+    // Every re-save is re-laid-out before it's loaded again: the wide page if
+    // asked for, a title for a MusicXML import whose credits left it without
+    // one (`score_frames::ensure_title_frame`), and a page per piece.
     if (result.needsUpgrade || wide) {
       onStep(
         wide ? 'Re-flowing pages…' : isMusicXml ? 'Importing MusicXML…' : 'Converting from an older MuseScore format…',
       )
       let upgradedBytes = await upgradeScore(result.score)
       result.score.destroy()
-      if (wide) {
-        try {
-          upgradedBytes = await widenScorePages(upgradedBytes)
-        } catch (e) {
-          console.error('Failed to widen the score layout, loading it as-is:', e)
-        }
+      try {
+        const title = isMusicXml ? firstMetadata.title.trim() || fallbackTitle : null
+        upgradedBytes = await relayoutScore(upgradedBytes, { wideAspect, title })
+      } catch (e) {
+        console.error('Failed to re-lay the score out, loading it as-is:', e)
       }
       loadedBytes = upgradedBytes
       result = await openScore(upgradedBytes.slice())

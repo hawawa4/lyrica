@@ -40,7 +40,13 @@ import { PiecesIndex } from './PiecesIndex'
 import { TabBar, type TabInfo } from './TabBar'
 import type { CalibrationPoint, KnowledgeLevel, Piece } from '../types'
 import { saveSession, type Session } from '../session'
-import { loadWideLayoutPref, saveWideLayoutPref, loadMeasureMarkersVisible, saveMeasureMarkersVisible } from '../prefs'
+import {
+  loadWideLayoutPref,
+  saveWideLayoutPref,
+  loadWideAspect,
+  loadMeasureMarkersVisible,
+  saveMeasureMarkersVisible,
+} from '../prefs'
 import { initTheme } from '../theme'
 import { icon } from '../icons'
 import { setPressed, isTextEntry } from '../dom'
@@ -133,8 +139,14 @@ export class PracticeView {
   private activeHash: string | null = null
   /** Whether the click track is on — a global setting (the audio engine has one player), kept across tab switches. */
   private metronomeOn = false
-  /** True while a tab is being re-laid out, so a second toggle can't interleave with it. */
-  private layoutChanging = false
+  /**
+   * Layout changes (display mode, wide page) run one at a time, in order.
+   * Each rebuilds the page display around the tab's score over several
+   * awaits; two interleaved used to leave pages of both in the strip — one
+   * set built for a score the other had just replaced, whose clicks moved
+   * the head onto pages that weren't the ones on screen.
+   */
+  private layoutQueue: Promise<void> = Promise.resolve()
   /** True while `restoreSession` is still reopening files — see `persistSession`. */
   private restoringSession = false
 
@@ -218,18 +230,22 @@ export class PracticeView {
         if (active) this.fitToWidth(active)
       },
       fitHeight: () => this.activeTab()?.pageView.setZoomToHeight(this.pageAreaAvailableSize().height),
-      toggleBookMode: () => {
-        const active = this.activeTab()
-        if (active) void this.setDisplayModeForActiveTab({ book: !displayMode(active).book })
-      },
-      toggleScrollMode: () => {
-        const active = this.activeTab()
-        if (active) void this.setDisplayModeForActiveTab({ scroll: !displayMode(active).scroll })
-      },
-      toggleWideLayout: () => {
-        const active = this.activeTab()
-        if (active?.kind === 'mscz') void this.setWideLayoutForActiveTab(!active.wideLayout)
-      },
+      // Toggled against the state when the change gets its turn, not when it was clicked (see `queueLayoutChange`).
+      toggleBookMode: () =>
+        this.queueLayoutChange(async () => {
+          const active = this.activeTab()
+          if (active) await this.setDisplayModeForActiveTab({ book: !displayMode(active).book })
+        }),
+      toggleScrollMode: () =>
+        this.queueLayoutChange(async () => {
+          const active = this.activeTab()
+          if (active) await this.setDisplayModeForActiveTab({ scroll: !displayMode(active).scroll })
+        }),
+      toggleWideLayout: () =>
+        this.queueLayoutChange(async () => {
+          const active = this.activeTab()
+          if (active?.kind === 'mscz') await this.setWideLayoutForActiveTab(!active.wideLayout)
+        }),
       toggleMarkerTool: (tool) => this.toggleMarkerTool(tool),
       togglePin: () => void this.togglePinForActiveTab(),
       setRating: (level) => void this.handleRatingChange(level),
@@ -346,6 +362,7 @@ export class PracticeView {
 
   setVisible(visible: boolean): void {
     this.root.style.display = visible ? '' : 'none'
+    if (visible) this.followWideAspect() // the width may have been changed in the settings meanwhile
   }
 
   /** Opens a file's bytes (`path`: where it was read from, if known — needed to reopen it later), as a new tab or by switching to the one already showing it. */
@@ -551,6 +568,7 @@ export class PracticeView {
     await this.releaseAudio(this.activeTab())
     await this.activateTab(tab)
     this.persistSession()
+    this.followWideAspect()
   }
 
   private closeTab(fileHash: string): void {
@@ -689,6 +707,7 @@ export class PracticeView {
     const format = scoreFormatOf(filename, originalBytes) ?? 'mscz'
     const isMusicXml = format !== 'mscz'
     const wideLayout = isTauri() && loadWideLayoutPref()
+    const wideAspect = loadWideAspect()
 
     // Hashed from `originalBytes`, not any upgraded re-save of it — markers
     // and ratings stay anchored to "this piece" across an upgrade round-trip.
@@ -720,7 +739,9 @@ export class PracticeView {
     this.setLoadingStep('Loading score…')
     let loaded: LoadedScore
     try {
-      loaded = await loadEngineScore(originalBytes, format, wideLayout, fileHash, (step) => this.setLoadingStep(step))
+      loaded = await loadEngineScore(originalBytes, format, wideLayout ? wideAspect : null, fileHash, fileTitle(filename), (step) =>
+        this.setLoadingStep(step),
+      )
     } catch (e) {
       this.toolbar.setStatus(`Failed to open ${filename}: ${errorMessage(e)}`)
       return
@@ -760,6 +781,8 @@ export class PracticeView {
       originalBytes,
       format,
       wideLayout,
+      wideAspect,
+      filename,
       transportState: 'stopped',
       headMs: 0,
       bookMode: false,
@@ -783,7 +806,7 @@ export class PracticeView {
       // A cached MIDI makes playback quick to set up, so it's ready with the
       // tab; otherwise exporting it can take minutes on a tablet — the score
       // opens for reading first, and playback follows (`preparePlayback`).
-      const midi = await cacheGet(cacheKey(fileHash, wideLayout, 'midi'))
+      const midi = await cacheGet(cacheKey(fileHash, { wideAspect: null }, 'midi'))
       if (midi) {
         this.setLoadingStep('Building playback timeline…')
         try {
@@ -834,7 +857,7 @@ export class PracticeView {
    * layout change) meanwhile — that path starts its own.
    */
   private async preparePlayback(tab: MsczTabState): Promise<void> {
-    const { score, loadedBytes, wideLayout } = tab
+    const { score, loadedBytes } = tab
     const current = (): boolean => this.tabs.get(tab.fileHash) === tab && tab.score === score
     // Starts after the caller has registered the tab, which `current()` checks for.
     await Promise.resolve()
@@ -845,7 +868,7 @@ export class PracticeView {
       if (!current()) return
       const midi = await getMidi(score)
       if (!current()) return
-      void cachePut(cacheKey(tab.fileHash, wideLayout, 'midi'), midi)
+      void cachePut(cacheKey(tab.fileHash, { wideAspect: null }, 'midi'), midi)
       const built = await this.buildTimeline(score, tab.pageView.getPositions(), loadedBytes, midi)
       if (!current()) return
       Object.assign(tab, built)
@@ -1513,8 +1536,9 @@ export class PracticeView {
 
   /**
    * Switches the active `.mscz` tab between its own page and the wide layout
-   * (many measures per line, see `page_layout.rs`), and remembers the choice
-   * for scores opened afterwards.
+   * (many measures per line, see `page_layout.rs`) at the width chosen in the
+   * settings — or, already wide, re-flows it if that width has changed since.
+   * The on/off choice is remembered for scores opened afterwards.
    *
    * The engine can't re-flow a loaded score, so the score is reloaded from its
    * original bytes and everything that depends on where things sit on the page
@@ -1525,15 +1549,18 @@ export class PracticeView {
    */
   private async setWideLayoutForActiveTab(wide: boolean): Promise<void> {
     const tab = this.activeTab()
-    if (tab?.kind !== 'mscz' || tab.wideLayout === wide || this.layoutChanging) return
-    this.layoutChanging = true
+    if (tab?.kind !== 'mscz') return
+    const aspect = loadWideAspect()
+    if (tab.wideLayout === wide && (!wide || tab.wideAspect === aspect)) return
     this.beginLoading(tab.title)
     try {
       this.setLoadingStep('Re-flowing pages…')
       await this.releaseAudio(tab)
       let loaded: LoadedScore
       try {
-        loaded = await loadEngineScore(tab.originalBytes, tab.format, wide, isTracked(tab) ? tab.fileHash : null, (step) => this.setLoadingStep(step))
+        loaded = await loadEngineScore(tab.originalBytes, tab.format, wide ? aspect : null, isTracked(tab) ? tab.fileHash : null, fileTitle(tab.filename), (step) =>
+          this.setLoadingStep(step),
+        )
       } catch (e) {
         this.toolbar.setStatus(`Couldn't change the layout: ${errorMessage(e)}`)
         return
@@ -1556,8 +1583,9 @@ export class PracticeView {
       tab.score = loaded.score
       tab.loadedBytes = loaded.loadedBytes
       tab.timeline = timeline
+      if (tab.wideLayout !== wide) saveWideLayoutPref(wide)
       tab.wideLayout = wide
-      saveWideLayoutPref(wide)
+      tab.wideAspect = aspect
 
       // Book mode is meaningless on a wide page, so entering wide leaves it.
       await this.rebuildMsczDisplay(tab, wide ? false : tab.bookMode, tab.scrollMode, {
@@ -1573,8 +1601,21 @@ export class PracticeView {
       await this.activateTab(tab)
     } finally {
       this.endLoading()
-      this.layoutChanging = false
     }
+  }
+
+  /** Re-flows the active tab if it's on a wide page of a width the settings have since changed. */
+  private followWideAspect(): void {
+    this.queueLayoutChange(async () => {
+      const tab = this.activeTab()
+      if (tab?.kind === 'mscz' && tab.wideLayout && tab.wideAspect !== loadWideAspect()) await this.setWideLayoutForActiveTab(true)
+    })
+  }
+
+  /** Runs `change` once every layout change queued before it is done (see `layoutQueue`). */
+  private queueLayoutChange(change: () => Promise<void>): void {
+    const run = this.layoutQueue.then(change)
+    this.layoutQueue = run.catch((e) => console.error('Layout change failed:', e))
   }
 
   // ───────────── Markers ─────────────
@@ -1625,6 +1666,11 @@ export class PracticeView {
       },
     }
   }
+}
+
+/** A file name without its extension — the title of last resort. */
+function fileTitle(filename: string): string {
+  return filename.replace(/\.[^./\\]+$/, '')
 }
 
 /** `tab`'s zoom range — a score's SVG and a PDF's canvas have different limits. */

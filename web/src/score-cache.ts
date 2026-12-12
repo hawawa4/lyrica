@@ -19,8 +19,18 @@ const DB_NAME = 'lyrica-score-cache'
 const STORE = 'entries'
 const MAX_ENTRIES = 80
 
-/** What's cached about a score (each per page layout: the wide re-flow changes the bytes). */
+/** What's cached about a score. */
 export type CachedKind = 'engine-bytes' | 'midi'
+
+/**
+ * Bumped whenever the Rust rewrites change what a re-save turns into
+ * (`page_layout::relayout`), so entries an older build of the same version
+ * cached aren't served.
+ */
+const LAYOUT_REVISION = 2
+
+/** The page layout engine bytes were made for: the score's own page, or a wide page of this width / height. */
+export type CachedLayout = { wideAspect: number | null }
 
 interface Entry {
   key: string
@@ -28,8 +38,14 @@ interface Entry {
   savedAt: number
 }
 
-export function cacheKey(fileHash: string, wide: boolean, kind: CachedKind): string {
-  return `${appVersion}:${fileHash}:${wide ? 'wide' : 'page'}:${kind}`
+/**
+ * The key `kind` is cached under. Engine bytes are per layout (the wide
+ * re-flow changes them); the MIDI is the same in every layout, so it isn't.
+ */
+export function cacheKey(fileHash: string, layout: CachedLayout, kind: CachedKind): string {
+  if (kind === 'midi') return `${appVersion}:${fileHash}:midi`
+  const page = layout.wideAspect === null ? 'page' : `wide${layout.wideAspect.toFixed(2)}`
+  return `${appVersion}:r${LAYOUT_REVISION}:${fileHash}:${page}:${kind}`
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null

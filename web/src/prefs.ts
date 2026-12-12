@@ -37,12 +37,27 @@ const WIDE_LAYOUT_KEY = 'lyrica.wideLayout'
 const METRONOME_VOLUME_KEY = 'lyrica.metronomeVolume'
 const MEASURE_MARKERS_KEY = 'lyrica-measure-markers-visible'
 const INCLUDE_PDFS_KEY = 'lyrica.libraryIncludePdfs'
+const WIDE_ASPECT_KEY = 'lyrica.wideAspect'
 
 const DEFAULT_METRONOME_VOLUME = 0.8
 
 /** Whether scores open on the wide page layout — the last choice made with the layout toggle. */
 export const loadWideLayoutPref = (): boolean => readFlag(WIDE_LAYOUT_KEY, false)
 export const saveWideLayoutPref = (wide: boolean): void => writeFlag(WIDE_LAYOUT_KEY, wide)
+
+/** The wide layout's page width / height — `crates/core/src/page_layout.rs` clamps it to the same range. */
+export const DEFAULT_WIDE_ASPECT = 1.6
+export const MIN_WIDE_ASPECT = 1.0
+export const MAX_WIDE_ASPECT = 2.5
+
+/** How wide the wide layout's page is (width / height), as chosen in the settings. */
+export function loadWideAspect(): number {
+  const stored = readStored(WIDE_ASPECT_KEY)
+  const aspect = stored === null ? NaN : Number(stored)
+  return Number.isFinite(aspect) ? Math.min(MAX_WIDE_ASPECT, Math.max(MIN_WIDE_ASPECT, aspect)) : DEFAULT_WIDE_ASPECT
+}
+
+export const saveWideAspect = (aspect: number): void => writeStored(WIDE_ASPECT_KEY, String(aspect))
 
 /** Whether a PDF's measure markers are drawn. */
 export const loadMeasureMarkersVisible = (): boolean => readFlag(MEASURE_MARKERS_KEY, true)

@@ -75,7 +75,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::adapt_score_for_engine,
-            commands::widen_score_pages,
+            commands::relayout_score,
             commands::import_timeline,
             commands::load_midi,
             commands::load_tempo_map,

@@ -107,6 +107,10 @@ export interface MsczTabState {
   format: ScoreFormat
   /** Whether the score is laid out on a wide landscape page (many measures per line) instead of its own page — see `page_layout.rs`. Markers are page-position based, so each layout keeps its own set. */
   wideLayout: boolean
+  /** The wide page's width / height the score is laid out at (meaningful while `wideLayout`) — re-flowed when the setting changes. */
+  wideAspect: number
+  /** The file's name, titling a MusicXML import that has none of its own when the score is reloaded. */
+  filename: string
   transportState: TransportState
   /** Where the playback-head marker currently sits, in the timeline's 1.0x-speed milliseconds — independent of whether audio is actually running. */
   headMs: number

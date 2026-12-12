@@ -38,6 +38,8 @@ export class ScrollPageView {
    */
   private selectCallback: ((range: MeasureRange | null) => void) | null = null
   private seekCallback: ((elid: number, extend: boolean) => void) | null = null
+  /** Bumped by `teardown`: a `setScore` still building the strip when it's torn down stops instead of adding pages to a container that's moved on. */
+  private generation = 0
 
   constructor(
     private readonly container: HTMLElement,
@@ -53,10 +55,12 @@ export class ScrollPageView {
 
   async setScore(score: WebMscore, pageCount: number): Promise<void> {
     this.teardown()
+    const generation = this.generation
     this.pageCount = pageCount
     this.current = 0
-    this.positions = await getMeasurePositions(score)
-    const positions = this.positions
+    const positions = await getMeasurePositions(score)
+    if (generation !== this.generation) return
+    this.positions = positions
 
     for (let i = 0; i < pageCount; i++) {
       const stage = document.createElement('div')
@@ -76,6 +80,7 @@ export class ScrollPageView {
       this.overlays.push(overlay)
       this.wire(overlay, i)
       await view.setScore(score, pageCount, positions)
+      if (generation !== this.generation) return
     }
     this.applyStageSizes()
 
@@ -200,6 +205,7 @@ export class ScrollPageView {
   }
 
   private teardown(): void {
+    this.generation++
     this.near?.disconnect()
     this.tracker?.disconnect()
     for (const overlay of this.overlays) overlay.destroy()

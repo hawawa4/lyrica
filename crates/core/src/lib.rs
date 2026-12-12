@@ -12,6 +12,7 @@ pub mod pdf_calibration;
 pub mod pieces;
 pub mod rating;
 pub mod recent_files;
+pub mod score_frames;
 pub mod sidecar;
 pub mod staff_layout;
 pub mod timeline;

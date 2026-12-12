@@ -17,6 +17,7 @@ use crate::measure_layout;
 use crate::mscz::{self, MsczError};
 use crate::omr::{self, MeasureBox, OmrError, OmrProgress};
 use crate::page_layout;
+pub use crate::page_layout::RelayoutOptions;
 use crate::pdf_calibration::{self, CalibrationPoint, PdfTempo};
 use crate::pieces::{self, Piece, PiecesError};
 use crate::rating::{self, KnowledgeLevel};
@@ -107,15 +108,17 @@ pub fn adapt_score_for_engine(bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// The `.mscz` bytes re-laid-out on a wide landscape page (see
-/// `page_layout`), or the input unchanged if that changes nothing. Like
-/// `adapt_score_for_engine`, an unreadable archive is passed through.
-pub fn widen_score_pages(bytes: Vec<u8>) -> Vec<u8> {
-    match page_layout::widen(&bytes) {
-        Ok(Some(widened)) => widened,
+/// The engine's re-save of a score, re-laid-out as `options` say before it's
+/// loaded again (see `page_layout::relayout`): a wide page, a title for a
+/// MusicXML import that lost its own, and always every piece on a page of
+/// its own. The input comes back unchanged if that changes nothing — and,
+/// like `adapt_score_for_engine`, if it can't be read.
+pub fn relayout_score(bytes: Vec<u8>, options: &RelayoutOptions) -> Vec<u8> {
+    match page_layout::relayout(&bytes, options) {
+        Ok(Some(relaid)) => relaid,
         Ok(None) => bytes,
         Err(e) => {
-            eprintln!("widen_score_pages: leaving score as-is: {e}");
+            eprintln!("relayout_score: leaving score as-is: {e}");
             bytes
         }
     }
