@@ -38,6 +38,7 @@ const METRONOME_VOLUME_KEY = 'lyrica.metronomeVolume'
 const MEASURE_MARKERS_KEY = 'lyrica-measure-markers-visible'
 const INCLUDE_PDFS_KEY = 'lyrica.libraryIncludePdfs'
 const WIDE_ASPECT_KEY = 'lyrica.wideAspect'
+const PIECES_DRAWER_KEY = 'lyrica.piecesDrawerOpen'
 
 const DEFAULT_METRONOME_VOLUME = 0.8
 
@@ -58,6 +59,10 @@ export function loadWideAspect(): number {
 }
 
 export const saveWideAspect = (aspect: number): void => writeStored(WIDE_ASPECT_KEY, String(aspect))
+
+/** Whether a multi-piece score's pieces list is open (it starts closed: the sheet gets the width). */
+export const loadPiecesDrawerOpen = (): boolean => readFlag(PIECES_DRAWER_KEY, false)
+export const savePiecesDrawerOpen = (open: boolean): void => writeFlag(PIECES_DRAWER_KEY, open)
 
 /** Whether a PDF's measure markers are drawn. */
 export const loadMeasureMarkersVisible = (): boolean => readFlag(MEASURE_MARKERS_KEY, true)

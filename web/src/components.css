@@ -543,6 +543,23 @@
   padding: 0 8px 8px;
 }
 
+/* A section title with a button at its end (the pieces list's close button). */
+.sidebar-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 0 6px 8px;
+}
+
+.sidebar .sidebar-section-header .sidebar-section-title {
+  padding: 0;
+}
+
+.sidebar-section-header .icon-btn {
+  color: var(--text-muted);
+}
+
 .sidebar .panel-list {
   list-style: none;
   margin: 0;

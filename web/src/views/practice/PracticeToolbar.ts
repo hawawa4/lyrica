@@ -13,6 +13,8 @@ export interface ToolbarActions {
   /** Browser only (the desktop opens files from the library): a file picked with "Open file". */
   openFile(file: File): void
   toggleZen(): void
+  /** Opens or closes a multi-piece score's pieces list. */
+  togglePieces(): void
   playPause(): void
   stop(): void
   setSpeed(speed: number): void
@@ -44,7 +46,7 @@ const STAFF_MODES: { mode: StaffMode; label: string; title: string }[] = [
 ]
 
 /**
- * The practice view's two-row toolbar: the app bar (title,
+ * The practice view's two-row toolbar: the app bar (pieces toggle, title,
  * rating/pin, status chips, zen — its right end leaves room for the settings
  * button over it) and the control bar (transport, page nav, zoom and display
  * modes, marker tools — hidden while no file is open).
@@ -58,6 +60,7 @@ const STAFF_MODES: { mode: StaffMode; label: string; title: string }[] = [
 export class PracticeToolbar {
   readonly el: HTMLElement
   private readonly fileInput: HTMLInputElement
+  private readonly piecesBtn: HTMLButtonElement
   private readonly titleEl: HTMLSpanElement
   private readonly ratingMountEl: HTMLSpanElement
   private readonly ratingStars = new RatingStars()
@@ -107,6 +110,7 @@ export class PracticeToolbar {
         <button id="back-to-library-btn" class="tool-btn" hidden title="Back to library">${icon('arrow_back', 18)}<span>Library</span></button>
         <button id="open-file-btn" class="tool-btn" hidden title="Open a .mscz, MusicXML or .pdf file">${icon('folder_open', 18)}<span>Open file</span></button>
         <input id="file-input" type="file" accept=".mscz,.mscx,.musicxml,.mxl,.xml,.pdf" hidden />
+        <button id="pieces-btn" class="icon-btn" type="button" hidden aria-pressed="false">${icon('toc')}</button>
         <div class="appbar-title">
           <span id="piece-title" class="piece-title"></span>
           <span id="rating-mount" class="rating-mount" hidden></span>
@@ -189,6 +193,7 @@ export class PracticeToolbar {
     const onClick = (selector: string, handler: () => void): void => q(selector).addEventListener('click', handler)
 
     this.fileInput = q('#file-input')
+    this.piecesBtn = q('#pieces-btn')
     this.titleEl = q('#piece-title')
     this.ratingMountEl = q('#rating-mount')
     this.selectionChip = q('#selection-status')
@@ -250,6 +255,7 @@ export class PracticeToolbar {
     this.ratingMountEl.appendChild(this.pinBtn)
     this.statusChip.addEventListener('click', () => this.setStatus(''))
     onClick('#zen-btn', () => actions.toggleZen())
+    this.piecesBtn.addEventListener('click', () => actions.togglePieces())
 
     // ---- transport
     this.playBtn.addEventListener('click', () => actions.playPause())
@@ -326,6 +332,15 @@ export class PracticeToolbar {
   }
 
   // ───────────── App bar ─────────────
+
+  /** The pieces-list toggle: shown only for a score with several pieces, pressed while the list is open. */
+  setPiecesToggle(available: boolean, open: boolean): void {
+    this.piecesBtn.hidden = !available
+    setPressed(this.piecesBtn, available && open)
+    const label = open ? 'Hide the pieces list' : 'Show the pieces list'
+    this.piecesBtn.title = label
+    this.piecesBtn.setAttribute('aria-label', label)
+  }
 
   setTitle(title: string): void {
     this.titleEl.textContent = title

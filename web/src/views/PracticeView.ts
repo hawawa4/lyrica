@@ -46,6 +46,8 @@ import {
   loadWideAspect,
   loadMeasureMarkersVisible,
   saveMeasureMarkersVisible,
+  loadPiecesDrawerOpen,
+  savePiecesDrawerOpen,
 } from '../prefs'
 import { initTheme } from '../theme'
 import { icon } from '../icons'
@@ -88,6 +90,8 @@ function measureRangeText(first: number, last: number): string {
 }
 
 const LOOP_STATUS = 'Looping the selection'
+/** Below this width (app.css's breakpoint) the pieces list is a drawer over the sheet rather than a column beside it. */
+const NARROW_SCREEN = window.matchMedia('(max-width: 760px)')
 const PREPARING_PLAYBACK = 'Preparing playback…'
 /** Pages rendered ahead before a background MIDI export ties up the engine (see `preparePlayback`). */
 const PREFETCH_PAGES = 2
@@ -147,6 +151,10 @@ export class PracticeView {
    * the head onto pages that weren't the ones on screen.
    */
   private layoutQueue: Promise<void> = Promise.resolve()
+  /** Whether the pieces list is open (for a multi-piece score) — one choice for every tab, remembered across launches. */
+  private piecesOpen = loadPiecesDrawerOpen()
+  /** The active tab's pieces, as last shown — what the pieces toggle is for. */
+  private shownPieces: Piece[] | null = null
   /** True while `restoreSession` is still reopening files — see `persistSession`. */
   private restoringSession = false
 
@@ -210,6 +218,7 @@ export class PracticeView {
     this.toolbar = new PracticeToolbar({
       openFile: (file) => void file.arrayBuffer().then((buffer) => this.openBytes(new Uint8Array(buffer), file.name, null)),
       toggleZen: () => this.toggleZenMode(),
+      togglePieces: () => this.setPiecesOpen(!this.piecesOpen),
       playPause: () => this.togglePlayPause(),
       stop: () => void this.stopActive(),
       setSpeed: (speed) => this.setSpeed(speed),
@@ -269,7 +278,11 @@ export class PracticeView {
     this.tabBar.onAdd(() => (location.hash = '#/library'))
 
     this.piecesIndex = new PiecesIndex(q('#pieces-index'))
-    this.piecesIndex.onJumpToElid((elid) => this.jumpToElid(elid))
+    this.piecesIndex.onJumpToElid((elid) => {
+      this.jumpToElid(elid)
+      if (NARROW_SCREEN.matches) this.setPiecesOpen(false) // there it's a drawer over the sheet: get it out of the way
+    })
+    this.piecesIndex.onClose(() => this.setPiecesOpen(false))
 
     this.playhead = new Playhead(this.pageContainerEl, () => this.activeTab())
 
@@ -606,10 +619,34 @@ export class PracticeView {
     this.tabBar.setTabs(tabInfos, this.activeHash)
   }
 
-  /** Shows the pieces list, and the sidebar column only while there is something in it — a single-piece score has no use for an empty 260px gutter. */
+  /**
+   * Shows `pieces` (the active tab's) in the pieces list. The list is a
+   * drawer, open or closed by the user's choice (`setPiecesOpen`) — and only
+   * ever there for a score with several pieces: a single-piece score has no
+   * use for it, so it gets neither the drawer nor its toggle.
+   */
   private setPieces(pieces: Piece[] | null): void {
+    this.shownPieces = pieces
     this.piecesIndex.setPieces(pieces)
-    this.root.classList.toggle('no-sidebar', (pieces?.length ?? 0) <= 1)
+    this.showPiecesDrawer()
+  }
+
+  /** Opens or closes the pieces drawer, remembering the choice. A page fitted to the width is fitted again to the width it now has. */
+  private setPiecesOpen(open: boolean): void {
+    this.piecesOpen = open
+    savePiecesDrawerOpen(open)
+    const active = this.activeTab()
+    const fitted = active !== null && this.fitWidthZoom.get(active) === active.pageView.getZoom()
+    this.showPiecesDrawer()
+    if (fitted && active && !NARROW_SCREEN.matches) this.fitToWidth(active)
+  }
+
+  private showPiecesDrawer(): void {
+    const multiPiece = (this.shownPieces?.length ?? 0) > 1
+    // `no-sidebar` drops the sidebar's grid column; `pieces-open` shows it (as an overlay drawer on a narrow screen).
+    this.root.classList.toggle('no-sidebar', !multiPiece || !this.piecesOpen)
+    this.root.classList.toggle('pieces-open', multiPiece && this.piecesOpen)
+    this.toolbar.setPiecesToggle(multiPiece, this.piecesOpen)
   }
 
   /** Shows `tab`'s "knowledge level" rating and pin — hidden for a tab with no stable file hash (hashing failed, or no desktop backend), since there's nothing to store them under. */

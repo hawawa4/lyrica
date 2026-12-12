@@ -66,7 +66,7 @@ body[data-route='practice']:has(#app.zen-mode) .settings-corner-btn:not(:hover):
   overflow: hidden;
 }
 
-/* No sidebar to show (it only ever lists a multi-piece score's pieces): give the sheet the full width instead of reserving an empty column. */
+/* No sidebar to show (it only ever lists a multi-piece score's pieces, and only while that drawer is open): give the sheet the full width instead of reserving an empty column. */
 #app.no-sidebar {
   grid-template-columns: 1fr;
   grid-template-areas:
@@ -79,6 +79,7 @@ body[data-route='practice']:has(#app.zen-mode) .settings-corner-btn:not(:hover):
   display: none;
 }
 
+/* A narrow window has no room for a column beside the sheet: the open pieces list is a drawer over its left side instead. */
 @media (max-width: 760px) {
   #app {
     grid-template-columns: 1fr;
@@ -89,6 +90,14 @@ body[data-route='practice']:has(#app.zen-mode) .settings-corner-btn:not(:hover):
   }
   .sidebar {
     display: none;
+  }
+  #app.pieces-open .sidebar {
+    display: block;
+    grid-area: main;
+    justify-self: start;
+    width: min(300px, 85vw);
+    z-index: 25;
+    box-shadow: var(--shadow);
   }
 }
 

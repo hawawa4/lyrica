@@ -1,3 +1,4 @@
+import { icon } from '../icons'
 import type { Piece } from '../types'
 
 /**
@@ -6,23 +7,34 @@ import type { Piece } from '../types'
  * jump to it. Read-only — pieces are detected from the file's own title
  * frames, not user-created, unlike markers. Hidden entirely when a
  * file has 0 or 1 detected boundaries (i.e. isn't actually a multi-piece
- * combined file).
+ * combined file). Whether it's open is the practice view's call (the pieces
+ * drawer); its close button just asks.
  */
 export class PiecesIndex {
   private readonly root: HTMLDivElement
   private readonly listEl: HTMLUListElement
   private onJump: ((elid: number) => void) | null = null
+  private onCloseCallback: (() => void) | null = null
 
   constructor(container: HTMLElement) {
     this.root = document.createElement('div')
     this.root.className = 'sidebar-section'
     this.root.style.display = 'none'
     this.root.innerHTML = `
-      <span class="sidebar-section-title">Pieces</span>
+      <div class="sidebar-section-header">
+        <span class="sidebar-section-title">Pieces</span>
+        <button class="icon-btn sm" type="button" title="Hide the pieces list" aria-label="Hide the pieces list">${icon('chevron_left', 18)}</button>
+      </div>
       <ul class="panel-list"></ul>
     `
     container.appendChild(this.root)
     this.listEl = this.root.querySelector('ul')!
+    this.root.querySelector('button')!.addEventListener('click', () => this.onCloseCallback?.())
+  }
+
+  /** The list's close button was clicked. */
+  onClose(callback: () => void): void {
+    this.onCloseCallback = callback
   }
 
   /**
