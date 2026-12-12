@@ -118,7 +118,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px 6px;
+  /* The right end is the settings button's (fixed over it, see SettingsButton). */
+  padding: 8px calc(4px + var(--corner-button-space)) 6px 12px;
   min-height: 50px;
 }
 
@@ -231,16 +232,6 @@
   filter: none;
 }
 
-.theme-switch {
-  display: flex;
-  gap: 2px;
-}
-
-.theme-switch .icon-btn {
-  width: 30px;
-  height: 30px;
-}
-
 /* Navigation */
 
 .page-indicator {
@@ -331,6 +322,11 @@
 .metronome-volume {
   width: 68px;
   margin: 0 8px 0 2px;
+}
+
+/* A range input in the app's style (the metronome volume, the settings' page width). */
+.metronome-volume,
+.slider {
   height: 16px;
   background: transparent;
   appearance: none;
@@ -338,19 +334,22 @@
   cursor: pointer;
 }
 
-.metronome-volume::-webkit-slider-runnable-track {
+.metronome-volume::-webkit-slider-runnable-track,
+.slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 2px;
   background: var(--border-strong);
 }
 
-.metronome-volume::-moz-range-track {
+.metronome-volume::-moz-range-track,
+.slider::-moz-range-track {
   height: 4px;
   border-radius: 2px;
   background: var(--border-strong);
 }
 
-.metronome-volume::-webkit-slider-thumb {
+.metronome-volume::-webkit-slider-thumb,
+.slider::-webkit-slider-thumb {
   appearance: none;
   -webkit-appearance: none;
   width: 14px;
@@ -362,7 +361,8 @@
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.metronome-volume::-moz-range-thumb {
+.metronome-volume::-moz-range-thumb,
+.slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -438,8 +438,8 @@
 .zen-exit {
   display: none;
   position: fixed;
-  top: 12px;
-  right: 12px;
+  top: 9px;
+  right: calc(10px + var(--corner-button-space)); /* beside the settings button, which stays */
   z-index: 30;
   height: 34px;
   padding: 0 12px 0 10px;

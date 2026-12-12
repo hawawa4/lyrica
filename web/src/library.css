@@ -20,7 +20,8 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 12px 24px;
+  /* The right end is the settings button's (fixed over it, see SettingsButton). */
+  padding: 12px calc(12px + var(--corner-button-space)) 12px 24px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border);
 }

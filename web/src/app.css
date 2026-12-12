@@ -1,5 +1,58 @@
 /* App shell layout: top toolbar, left sidebar, main page area, bottom tab bar. */
 
+/* Room every screen's header leaves at its right end for the settings button floating over it. */
+:root {
+  --corner-button-space: 48px;
+}
+
+/* The settings button (SettingsButton): over the top-right corner of every screen, zen mode included. Its height is centred on each screen's header (main.ts sets body[data-route]). */
+.settings-corner-btn {
+  position: fixed;
+  top: 9px;
+  right: 10px;
+  z-index: 40;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--text-muted);
+}
+
+body[data-route='library'] .settings-corner-btn,
+body[data-route='settings'] .settings-corner-btn {
+  top: 14px;
+}
+
+.settings-corner-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.settings-corner-btn.active,
+.settings-corner-btn.active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* In zen mode it stays, but quietly, like the zen-exit button beside it. */
+body[data-route='practice']:has(#app.zen-mode) .settings-corner-btn:not(:hover):not(:focus-visible) {
+  opacity: 0.45;
+}
+
+/* An update is waiting (see Updates). */
+.settings-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-toolbar);
+}
+
+.settings-badge[hidden] {
+  display: none;
+}
+
 #app {
   display: grid;
   grid-template-columns: minmax(200px, 260px) 1fr;

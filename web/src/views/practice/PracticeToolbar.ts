@@ -2,7 +2,6 @@ import { isTauri, setMetronomeVolume } from '../../api-client'
 import { icon } from '../../icons'
 import { setPressed } from '../../dom'
 import { loadMetronomeVolume, saveMetronomeVolume } from '../../prefs'
-import { applyTheme, THEME_ICONS, THEME_LABELS, type Theme } from '../../theme'
 import type { KnowledgeLevel } from '../../types'
 import { RatingStars } from '../RatingStars'
 import type { MarkerTool } from '../MarkerOverlay'
@@ -45,12 +44,13 @@ const STAFF_MODES: { mode: StaffMode; label: string; title: string }[] = [
 ]
 
 /**
- * The practice view's two-row toolbar: the app bar (title, rating/pin,
- * status chips, zen, theme) and the control bar (transport, page nav, zoom
- * and display modes, marker tools — hidden while no file is open).
+ * The practice view's two-row toolbar: the app bar (title,
+ * rating/pin, status chips, zen — its right end leaves room for the settings
+ * button over it) and the control bar (transport, page nav, zoom and display
+ * modes, marker tools — hidden while no file is open).
  *
  * Owns the markup and every control's element, and the purely local
- * behaviour (the theme switch, metronome volume, typing a zoom or tempo).
+ * behaviour (metronome volume, typing a zoom or tempo).
  * Everything else goes out through `ToolbarActions`, and comes back in
  * through the `set*`/`show*` methods — the toolbar keeps no practice state
  * of its own.
@@ -120,7 +120,6 @@ export class PracticeToolbar {
         </div>
         <div class="appbar-actions">
           <button id="zen-btn" class="icon-btn" title="Zen mode: hide everything but the sheet (F)" aria-label="Zen mode">${icon('fullscreen')}</button>
-          <div id="theme-switch" class="tool-group theme-switch" role="radiogroup" aria-label="Theme"></div>
         </div>
       </div>
 
@@ -251,7 +250,6 @@ export class PracticeToolbar {
     this.ratingMountEl.appendChild(this.pinBtn)
     this.statusChip.addEventListener('click', () => this.setStatus(''))
     onClick('#zen-btn', () => actions.toggleZen())
-    this.buildThemeSwitch(q('#theme-switch'))
 
     // ---- transport
     this.playBtn.addEventListener('click', () => actions.playPause())
@@ -508,32 +506,5 @@ export class PracticeToolbar {
         input.blur()
       }
     })
-  }
-
-  /** Three icon buttons, exactly one pressed (radio semantics). */
-  private buildThemeSwitch(container: HTMLElement): void {
-    const buttons = new Map<Theme, HTMLButtonElement>()
-    const sync = (): void => {
-      const current = document.documentElement.getAttribute('data-theme') ?? 'light'
-      for (const [theme, btn] of buttons) {
-        btn.classList.toggle('active', theme === current)
-        btn.setAttribute('aria-checked', String(theme === current))
-      }
-    }
-    for (const theme of Object.keys(THEME_LABELS) as Theme[]) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'icon-btn theme-btn'
-      btn.setAttribute('role', 'radio')
-      btn.title = `${THEME_LABELS[theme]} theme`
-      btn.innerHTML = THEME_ICONS[theme]
-      btn.addEventListener('click', () => {
-        applyTheme(theme)
-        sync()
-      })
-      buttons.set(theme, btn)
-      container.appendChild(btn)
-    }
-    sync()
   }
 }

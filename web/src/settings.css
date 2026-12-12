@@ -1,0 +1,201 @@
+/*
+ * The settings screen (SettingsView). Loaded last; builds on the shared
+ * controls in components.css and the update chip's progress bar in app.css.
+ */
+
+.settings-view {
+  height: 100vh;
+  width: 100vw;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.settings-view[hidden] {
+  display: none;
+}
+
+.settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 65px;
+  /* The right end is the settings button's (fixed over it, see SettingsButton). */
+  padding: 12px calc(12px + var(--corner-button-space)) 12px 24px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-header .tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  background: var(--bg-control);
+}
+
+.settings-header .tool-btn:hover {
+  background: var(--bg-control-hover);
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+}
+
+.settings-card[hidden] {
+  display: none;
+}
+
+.settings-card > .sidebar-section-title {
+  margin: 0;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+
+.settings-row-wrap {
+  flex-wrap: wrap;
+}
+
+.settings-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 220px;
+  flex: 1 1 260px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-hint {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.theme-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+}
+
+.settings-actions button[hidden] {
+  display: none;
+}
+
+.settings-actions .tool-btn {
+  color: var(--text-muted);
+  text-decoration: underline;
+}
+
+/* Page width: a page-shaped preview, the slider under its labels, and a reset. */
+.aspect-control {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 1 1 340px;
+}
+
+.aspect-preview {
+  flex: none;
+  width: 96px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+}
+
+.aspect-page {
+  height: 100%;
+  max-width: 100%;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--bg-page);
+  background-image: repeating-linear-gradient(to bottom, transparent 0 9px, var(--border) 9px 10px);
+  background-clip: content-box;
+  padding: 7px 6px;
+  box-shadow: var(--shadow-sm);
+  transition: aspect-ratio 0.12s;
+}
+
+.aspect-slider {
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.aspect-slider .slider {
+  width: 100%;
+}
+
+.aspect-scale {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.aspect-scale output {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-version {
+  margin: 4px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aspect-page {
+    transition: none;
+  }
+}

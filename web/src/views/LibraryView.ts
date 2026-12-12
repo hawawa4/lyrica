@@ -22,6 +22,7 @@ import { UpdateNotice } from './UpdateNotice'
 import { icon } from '../icons'
 import { loadIncludePdfs, saveIncludePdfs } from '../prefs'
 import { baseName } from '../util'
+import type { Updates } from '../updates'
 
 /** How often the library folder is re-walked in the background to pick up files added or removed while the app is open. */
 const BACKGROUND_RESCAN_MS = 5000
@@ -74,7 +75,7 @@ export class LibraryView {
   /** `path -> file_hash`, built from pinned/recent entries and anything resolved on demand — lets the folder tree (which only has paths) look up a rating without re-hashing a file it's already seen. */
   private pathToHash = new Map<string, string>()
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, updates: Updates) {
     this.root = document.createElement('div')
     this.root.className = 'library-view'
     this.root.innerHTML = `
@@ -159,8 +160,8 @@ export class LibraryView {
       this.setEntries(this.scannedEntries, this.scannedEntriesRoot)
     })
 
-    // Pinned to the corner, outside the lists; checks GitHub once per launch.
-    void new UpdateNotice(this.root).checkOnce()
+    // Pinned to the corner, outside the lists (the launch check itself is main.ts's).
+    new UpdateNotice(this.root, updates)
 
     this.searchInput.addEventListener('input', () => {
       this.folderTree.setSearchQuery(this.searchInput.value)
