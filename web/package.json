@@ -18,7 +18,7 @@
     "webmscore": "1.2.1"
   },
   "devDependencies": {
-    "typescript": "^5.7.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.2"
   }
 }
